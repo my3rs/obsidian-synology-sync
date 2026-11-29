@@ -7,6 +7,7 @@ import {
 import { t } from './locales';
 import { SyncController, SyncUIState } from './sync/controller';
 import { ConfirmModal } from './ui/confirm-modal';
+import { resolveRemoteSyncFolder } from './api/paths';
 import { syncTarget } from './sync/remote-access';
 import { registerSyncTriggers } from './sync/triggers';
 import { renderSyncStatus } from './ui/status-bar';
@@ -211,9 +212,10 @@ export default class SynologySyncPlugin extends Plugin {
 		client.debugMode = this.settings.debugMode ?? false;
 		(client as unknown as { sid: string }).sid = sid;
 
+		const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
 		const target = syncTarget(nasUrl, username, syncFolder);
 		const state = new SyncState(this.app, this.manifest.dir!, target);
-		return new SyncEngine(this.app, client, state, this.logger, syncFolder, this.controller.deletions, signal);
+		return new SyncEngine(this.app, client, state, this.logger, remoteFolder, this.controller.deletions, signal);
 	}
 
 	async runEngineSync(fullScan: boolean, showNotice = false) {

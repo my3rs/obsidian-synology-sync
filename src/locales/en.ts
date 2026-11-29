@@ -39,6 +39,7 @@ export default {
 	'safety.busy': "A sync is already running.",
 	'safety.massDelete': "Bulk deletion blocked. Review deleted files and recover them before retrying.",
 	'safety.largeFile': "Sync stopped: file exceeds the 50 MB limit: {{path}}.",
+	'safety.dsmTeamFolder': 'Enable share "{{share}}" in Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
 
@@ -91,7 +92,7 @@ export default {
 	'settings.otp.name': '2FA OTP Code (Optional)',
 	'settings.otp.desc': 'Leave empty if 2FA is disabled on your NAS. Cleared automatically on success.',
 	'settings.syncFolder.name': 'Target Sync Folder',
-	'settings.syncFolder.desc': 'Sync target folder on NAS (must exist), e.g., /team-folders/Share/ObsidianSync',
+	'settings.syncFolder.desc': 'Sync target on the NAS. My Drive: /mydrive/ObsidianSync or /ObsidianSync. Team Folder: /team-folders/obsidian.',
 	'settings.syncFolder.browse': 'Browse',
 	'browser.title': 'Select Remote Folder',
 	'browser.myDrive': 'My Drive',

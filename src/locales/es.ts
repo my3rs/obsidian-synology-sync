@@ -39,6 +39,7 @@ export default {
 	'safety.busy': 'Ya hay una sincronización en curso.',
 	'safety.massDelete': 'Eliminación masiva bloqueada. Revisa los archivos eliminados y recupéralos antes de reintentar.',
 	'safety.largeFile': 'Sincronización detenida: el archivo supera el límite de 50 MB: {{path}}.',
+	'safety.dsmTeamFolder': 'Habilita el recurso "{{share}}" en Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
 
@@ -90,7 +91,7 @@ export default {
 	'settings.otp.name': 'Código OTP 2FA (opcional)',
 	'settings.otp.desc': 'Déjalo vacío si el 2FA está deshabilitado en tu NAS. Se limpia automáticamente tras un inicio de sesión exitoso.',
 	'settings.syncFolder.name': 'Carpeta de sincronización destino',
-	'settings.syncFolder.desc': 'Carpeta destino de sincronización en el NAS (debe existir), ej.: /team-folders/Share/ObsidianSync',
+	'settings.syncFolder.desc': 'Destino de sincronización en el NAS. Mi unidad: /mydrive/ObsidianSync o /ObsidianSync. Carpeta de equipo: /team-folders/obsidian.',
 	'settings.syncFolder.browse': 'Examinar...',
 	'browser.title': 'Seleccionar carpeta remota',
 	'browser.myDrive': 'Mi unidad (My Drive)',

@@ -12,7 +12,7 @@ export {DeletionTracker} from './src/sync/deletions';
 export {computeSyncPlan} from './src/sync/differ';
 export {TFile} from 'obsidian';
 export {SynologyClient} from './src/api/client';
-export {normalizeRemoteFolder,remoteFilePath} from './src/api/paths';
+export {normalizeRemoteFolder,normalizeSyncFolder,parseDsmVolumePath,remoteFilePath,resolveDsmTeamFolder,resolveRemoteSyncFolder} from './src/api/paths';
 export {listRemoteFiles,readRemoteRecord} from './src/sync/remote-access';
 export {diagnoseLockRead} from './src/sync/lock-diagnostics';
 export {withRemoteDiagnostics} from './src/sync/remote-diagnostics';`, resolveDir: process.cwd() },
@@ -26,7 +26,7 @@ export const getLanguage=()=> 'en';
 export const requestUrl=(req)=>globalThis.mockRequest(req);` }));
     } }]
 });
-const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, remoteFilePath, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, normalizeSyncFolder, parseDsmVolumePath, remoteFilePath, resolveDsmTeamFolder, resolveRemoteSyncFolder, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 globalThis.crypto ??= webcrypto;
 globalThis.window ??= {setTimeout};
 Error.stackTraceLimit = 3;
@@ -256,6 +256,36 @@ test('explicit Drive roots and ID-system folders are not prefixed twice',()=>{
     }
     assert.equal(normalizeRemoteFolder('/Notes'),'/mydrive/Notes');
     assert.equal(remoteFilePath('/mydrive','note.md'),'/mydrive/note.md');
+});
+test('DSM volume paths resolve to a Team Folder and are not listed',async()=>{
+    assert.deepEqual(parseDsmVolumePath('/volume1/obsidian'),{share:'obsidian',rest:''});
+    assert.deepEqual(parseDsmVolumePath('/volume1/obsidian/notes'),{share:'obsidian',rest:'/notes'});
+    assert.deepEqual(parseDsmVolumePath('volume1/obsidian'),{share:'obsidian',rest:''});
+    assert.deepEqual(parseDsmVolumePath('/volumeUSB1/obsidian/notes'),{share:'obsidian',rest:'/notes'});
+    assert.deepEqual(parseDsmVolumePath('volumeSATA2/obsidian'),{share:'obsidian',rest:''});
+    assert.equal(parseDsmVolumePath('/Volume1/obsidian'),null);
+    for (const path of ['/ObsidianSync','/mydrive/volume1/obsidian','/volumes/volume1/obsidian','/team-folders/obsidian','/views/shared','id:1','link:abc','']) assert.equal(parseDsmVolumePath(path),null);
+    assert.equal(normalizeRemoteFolder(''),'/mydrive');
+    assert.equal(normalizeRemoteFolder('/ObsidianSync'),'/mydrive/ObsidianSync');
+    assert.equal(normalizeRemoteFolder('ObsidianSync'),'/mydrive/ObsidianSync');
+    assert.equal(normalizeRemoteFolder('/mydrive/volume1/obsidian'),'/mydrive/volume1/obsidian');
+    assert.equal(normalizeRemoteFolder('/volumes/volume1/obsidian'),'/volumes/volume1/obsidian');
+    assert.equal(normalizeRemoteFolder('/team-folders/obsidian'),'/team-folders/obsidian');
+    assert.equal(normalizeRemoteFolder('/volume1/obsidian'),'/volume1/obsidian');
+    assert.equal(resolveDsmTeamFolder('/volume1/obsidian',[{name:'obsidian'}]),'/team-folders/obsidian');
+    assert.equal(resolveDsmTeamFolder('/volume1/obsidian/notes',[{name:'obsidian'}]),'/team-folders/obsidian/notes');
+    assert.equal(await resolveRemoteSyncFolder('/volume1/obsidian',{async getTeamFolders(){return {success:true,data:{items:[{name:'obsidian'}]}};}}),'/team-folders/obsidian');
+    let lists=0;
+    const client={async getTeamFolders(){return [];},async listFiles(){lists++;}};
+    await assert.rejects(resolveRemoteSyncFolder('/volume1/obsidian',client),error=>{
+        assert.match(error.message,/obsidian/);
+        assert.match(error.message,/Synology Drive Admin Console → Team Folder/);
+        assert.doesNotMatch(error.message,/Control Panel/);
+        return true;
+    });
+    assert.equal(lists,0);
+    assert.throws(()=>normalizeSyncFolder('/volume1/obsidian'),/Team Folder/);
+    await assert.rejects(resolveRemoteSyncFolder('/volume1/obsidian',{async getTeamFolders(){return {success:false,error:{code:120}};}}),/invalid response/i);
 });
 test('legacy metadata contract returns null for code 1003',async()=>{
     globalThis.mockRequest=async()=>response({success:false,error:{code:1003}});
