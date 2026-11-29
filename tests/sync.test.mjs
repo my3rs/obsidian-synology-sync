@@ -280,6 +280,21 @@ test('documented total ends listing at an exact page boundary',async()=>{
     const result=await new SynologyClient('https://nas.test','user').listFiles('/mydrive/Notes');
     assert.equal(result.data.items.length,200);assert.deepEqual(offsets,[0]);
 });
+test('listRemoteFiles returns every name when a stable total needs a second page',async()=>{
+    const names=Array.from({length:201},(_,i)=>String(i));const offsets=[];
+    globalThis.mockRequest=async req=>{
+        const query=new URL(req.url).searchParams;const offset=Number(query.get('offset'));const body=JSON.parse(req.body);offsets.push(offset);
+        assert.equal(query.get('limit'),'200');assert.equal(query.get('sort_by'),'name');assert.equal(query.get('sort_direction'),'asc');
+        assert.deepEqual(body,{offset,limit:200});
+        return response({success:true,data:{total:names.length,items:names.slice(offset,offset+200).map(name=>({name,type:'file'}))}});
+    };
+    const items=await listRemoteFiles(new SynologyClient('https://nas.test','user'),'/team-folders/obsidian/exobrain/Zettlekasten');
+    assert.deepEqual(items.map(item=>item.name),names);assert.deepEqual(offsets,[0,200]);
+});
+test('listRemoteFiles rejects a has_more listing that omits total',async()=>{
+    globalThis.mockRequest=async req=>{const offset=Number(new URL(req.url).searchParams.get('offset'));return response({success:true,data:{items:offset===0?Array.from({length:200},(_,i)=>({name:String(i)})):[{name:'last'}],has_more:offset===0}});};
+    await assert.rejects(listRemoteFiles(new SynologyClient('https://nas.test','user'),'/mydrive/Notes'),/invalid response/);
+});
 test('sync boundary rejects a partial result without changing legacy API pagination',async()=>{
     globalThis.mockRequest=async()=>response({success:true,data:{total:3,items:[{name:'A',type:'file'}]}});
     await assert.rejects(listRemoteFiles(new SynologyClient('https://nas.test','user'),'/mydrive/Notes'));
@@ -305,7 +320,8 @@ test('list request consumes the unmodified repository API documentation example'
     assert.equal(requests.length,1);const request=requests[0];const url=new URL(request.url);
     assert.equal(request.method,'POST');assert.equal(url.pathname,'/api/SynologyDrive/default/v2/files/list');
     assert.equal(url.searchParams.get('path'),'/mydrive/123');assert.equal(url.searchParams.get('offset'),'0');
-    assert.equal(url.searchParams.get('limit'),'200');assert.deepEqual(JSON.parse(request.body),{});
+    assert.equal(url.searchParams.get('limit'),'200');assert.equal(url.searchParams.get('sort_by'),'name');
+    assert.equal(url.searchParams.get('sort_direction'),'asc');assert.deepEqual(JSON.parse(request.body),{offset:0,limit:200});
     assert.equal(result.data.total,2);assert.equal(result.data.items.length,2);
     assert.equal(result.data.items[0].type,'file');assert.equal(result.data.items[0].path,'/123/2.jpg');
 });

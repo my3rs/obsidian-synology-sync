@@ -5,6 +5,25 @@ interface ListResponse {
     data: { items: Record<string, unknown>[]; total?: number; has_more?: boolean };
 }
 
+/** DSM applies offset from the JSON body. Query offset alone repeats the first page. */
+export function pageRequest(
+    offset: number,
+    limit: number,
+    query: Record<string, string> = {},
+    body: Record<string, unknown> = {},
+): { query: URLSearchParams; body: Record<string, unknown> } {
+    return {
+        query: new URLSearchParams({
+            ...query,
+            offset: String(offset),
+            limit: String(limit),
+            sort_by: 'name',
+            sort_direction: 'asc',
+        }),
+        body: { ...body, offset, limit },
+    };
+}
+
 /** Drive v2 documents total, not has_more. Reject inconsistent pages before syncing. */
 export async function readAllPages(
     fetchPage: (offset: number, limit: number) => Promise<unknown>,
