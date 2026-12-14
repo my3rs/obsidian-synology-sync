@@ -28,8 +28,13 @@ test('Drive v2 total paginates a directory containing more than 200 entries', as
     globalThis.mockRequest = async req => {
         const query = new URL(req.url).searchParams;
         const offset = Number(query.get('offset'));
+        const body = JSON.parse(req.body);
         offsets.push(offset);
+        assert.equal(query.get('path'), '/mydrive/notes');
         assert.equal(query.get('limit'), '200');
+        assert.equal(query.get('sort_by'), 'name');
+        assert.equal(query.get('sort_direction'), 'asc');
+        assert.deepEqual(body, {offset, limit: 200});
         return response({success:true, data:{total:entries.length, items:entries.slice(offset, offset+200)}});
     };
     const result = await client().listFiles('/mydrive/notes');
@@ -41,8 +46,13 @@ test('server page caps advance by actual returned count', async () => {
     const entries = Array.from({length: 7}, (_, i) => ({name:String(i)}));
     const offsets = [];
     globalThis.mockRequest = async req => {
-        const offset = Number(new URL(req.url).searchParams.get('offset'));
+        const query = new URL(req.url).searchParams;
+        const offset = Number(query.get('offset'));
         offsets.push(offset);
+        assert.equal(query.get('limit'), '200');
+        assert.equal(query.get('sort_by'), 'name');
+        assert.equal(query.get('sort_direction'), 'asc');
+        assert.deepEqual(JSON.parse(req.body), {offset, limit: 200});
         return response({success:true, data:{total:7,items:entries.slice(offset,offset+3)}});
     };
     assert.equal((await client().listFiles('/mydrive/notes')).data.items.length,7);
@@ -50,17 +60,35 @@ test('server page caps advance by actual returned count', async () => {
 });
 
 test('listing refuses a repeated page before it can conceal missing files', async () => {
-    let calls=0;
-    globalThis.mockRequest=async()=>{calls++;return response({success:true,data:{total:3,items:[{name:'A'}]}});};
+    const pages=[];
+    globalThis.mockRequest=async req=>{
+        const query=new URL(req.url).searchParams;
+        const body=JSON.parse(req.body);
+        pages.push([query.get('offset'), body.offset]);
+        assert.equal(query.get('limit'), '200');
+        assert.equal(query.get('sort_by'), 'name');
+        assert.equal(body.limit, 200);
+        assert.equal(typeof body.offset, 'number');
+        return response({success:true,data:{total:3,items:[{name:'A'}]}});
+    };
     await assert.rejects(client().listFiles('/mydrive/notes'),/invalid response/);
-    assert.equal(calls,2);
+    assert.deepEqual(pages,[['0',0],['1',1]]);
 });
 
 test('listing refuses changing totals and empty intermediate pages',async()=>{
     for (const second of [{total:3,items:[{name:'B'}]}, {total:2,items:[]}]) {
+        const pages=[];
         let calls=0;
-        globalThis.mockRequest=async()=>response({success:true,data:++calls===1?{total:2,items:[{name:'A'}]}:second});
+        globalThis.mockRequest=async req=>{
+            const query=new URL(req.url).searchParams;
+            const body=JSON.parse(req.body);
+            pages.push([query.get('offset'), body.offset, query.get('sort_by'), query.get('sort_direction')]);
+            assert.equal(query.get('limit'),'200');
+            assert.equal(body.limit,200);
+            return response({success:true,data:++calls===1?{total:2,items:[{name:'A'}]}:second});
+        };
         await assert.rejects(client().listFiles('/mydrive/notes'),/invalid response/);
+        assert.deepEqual(pages,[['0',0,'name','asc'],['1',1,'name','asc']]);
     }
 });
 
@@ -77,7 +105,9 @@ test('search uses documented query pagination and folder type',async()=>{
         const offset=Number(query.get('offset'));
         offsets.push(offset);
         assert.equal(query.get('limit'),'200');
-        assert.deepEqual(JSON.parse(req.body),{location:'/mydrive',file_type:'folder',start_date:0,time:'modified_time'});
+        assert.equal(query.get('sort_by'),'name');
+        assert.equal(query.get('sort_direction'),'asc');
+        assert.deepEqual(JSON.parse(req.body),{location:'/mydrive',file_type:'folder',start_date:0,time:'modified_time',offset,limit:200});
         return response({success:true,data:{total:3,items:offset===0?[{file_id:'1',name:'same'},{file_id:'2',name:'same'}]:[{file_id:'3',name:'last'}]}});
     };
     assert.equal((await client().search('/mydrive','dir',0)).data.items.length,3);

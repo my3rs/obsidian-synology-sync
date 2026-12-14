@@ -2,7 +2,7 @@ import { requestUrl, RequestUrlParam, RequestUrlResponse } from 'obsidian';
 
 import { t } from '../locales';
 import { ApiResponse, checkResponseError, requireApiSuccess, SynologyApiError } from './response';
-import { readAllPages } from './pagination';
+import { pageRequest, readAllPages } from './pagination';
 
 export class SynologyClient {
 	private baseUrl: string;
@@ -203,8 +203,8 @@ export class SynologyClient {
 		this.debugLog('listFiles', { path });
 		return readAllPages(async (offset, limit) => {
 			const endpoint = '/api/SynologyDrive/default/v2/files/list';
-			const query = new URLSearchParams({ path, offset: String(offset), limit: String(limit) });
-			const response = await this.request(`${endpoint}?${query}`, {}, 'POST');
+			const page = pageRequest(offset, limit, { path });
+			const response = await this.request(`${endpoint}?${page.query}`, page.body, 'POST');
 			return response.json;
 		}, item => item.name);
 	}
@@ -381,13 +381,13 @@ export class SynologyClient {
 	async search(location: string, fileType: 'file' | 'folder' | 'dir', startDateUnix?: number): Promise<unknown> {
 		return readAllPages(async (offset, limit) => {
 			const endpoint = '/api/SynologyDrive/default/v2/files/search';
-			const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
-			const body: Record<string, unknown> = { location, file_type: fileType === 'dir' ? 'folder' : fileType };
+			const fields: Record<string, unknown> = { location, file_type: fileType === 'dir' ? 'folder' : fileType };
 			if (startDateUnix !== undefined) {
-				body.start_date = startDateUnix;
-				body.time = 'modified_time';
+				fields.start_date = startDateUnix;
+				fields.time = 'modified_time';
 			}
-			const response = await this.request(`${endpoint}?${query}`, body, 'POST');
+			const page = pageRequest(offset, limit, {}, fields);
+			const response = await this.request(`${endpoint}?${page.query}`, page.body, 'POST');
 			return response.json;
 		}, item => item.file_id ?? item.display_path ?? item.path);
 	}
