@@ -14,6 +14,7 @@ export default {
 	'safety.recordReadFailed': '无法读取同步记录 {{path}}：{{error}}',
 	'api.metadataFailed': "无法查询远端文件 {{path}}：{{error}}",
 	'api.listFailed': "无法列出远端目录 {{path}}：{{error}}",
+	'error.unauthorized': "登录会话已过期或无访问权限，请在设置中重新登录并检查权限（{{error}}）",
 	'ui.statusView.remoteQueryFailed': "无法获取远端状态",
 	'ui.statusView.remoteQueryError': "远端查询失败：{{error}}",
 
@@ -38,7 +39,7 @@ export default {
 	'safety.conflictPreserved': "冲突已处理，不同版本的内容已保留。",
 	'safety.busy': "已有同步正在运行。",
 	'safety.massDelete': "已阻止批量删除。请检查并恢复被删除的文件后重试。",
-	'safety.largeFile': "同步已停止：文件超过 50 MB 限制：{{path}}。",
+	'safety.largeFile': "同步已停止：文件超过 {{limit}} MB 限制：{{path}}。",
 	'safety.dsmTeamFolder': '请在 Synology Drive Admin Console → Team Folder 中启用共享文件夹“{{share}}”。',
 
 	'plugin.name': 'Synology Sync',
@@ -103,6 +104,9 @@ export default {
 	'browser.empty': '空文件夹',
 	'browser.selectFolder': '选择此文件夹',
 	'browser.selectValid': '请选择一个有效的文件夹',
+
+	'settings.maxFileSize.name': '单文件大小上限 (MB)',
+	'settings.maxFileSize.desc': '允许同步的单个文件最大体积（1–1024 MB，默认 50 MB）。调大后会增加内存占用，在移动端可能引发闪退。',
 
 	'settings.debugMode.name': '调试模式',
 	'settings.debugMode.desc': '开启后将在开发者控制台输出 API 请求和响应的详细日志，用于排查同步问题。',

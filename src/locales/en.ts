@@ -14,6 +14,7 @@ export default {
 	'safety.recordReadFailed': 'Could not read sync record {{path}}: {{error}}',
 	'api.metadataFailed': "Could not query remote file {{path}}: {{error}}",
 	'api.listFailed': "Could not list remote folder {{path}}: {{error}}",
+	'error.unauthorized': "Session expired or access denied. Please re-login in settings and check permissions ({{error}})",
 	'ui.statusView.remoteQueryFailed': "Remote status unavailable",
 	'ui.statusView.remoteQueryError': "Remote query failed: {{error}}",
 
@@ -38,7 +39,7 @@ export default {
 	'safety.conflictPreserved': "Conflict resolved with the differing content preserved.",
 	'safety.busy': "A sync is already running.",
 	'safety.massDelete': "Bulk deletion blocked. Review deleted files and recover them before retrying.",
-	'safety.largeFile': "Sync stopped: file exceeds the 50 MB limit: {{path}}.",
+	'safety.largeFile': "Sync stopped: file exceeds the {{limit}} MB limit: {{path}}.",
 	'safety.dsmTeamFolder': 'Enable share "{{share}}" in Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
@@ -101,6 +102,9 @@ export default {
 	'browser.empty': 'Empty folder',
 	'browser.selectFolder': 'Select this folder',
 	'browser.selectValid': 'Please select a valid folder',
+
+	'settings.maxFileSize.name': 'Max file size (MB)',
+	'settings.maxFileSize.desc': 'Maximum size per file allowed during sync (1-1024 MB, default 50 MB). Larger values increase memory usage and may cause crashes on mobile devices.',
 
 	'settings.debugMode.name': 'Debug Mode',
 	'settings.debugMode.desc': 'Enable verbose logging of API requests and responses in the developer console. Useful for troubleshooting sync issues.',

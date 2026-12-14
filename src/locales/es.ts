@@ -14,6 +14,7 @@ export default {
 	'safety.recordReadFailed': 'No se pudo leer el registro de sincronización {{path}}: {{error}}',
 	'api.metadataFailed': 'No se pudo consultar el archivo remoto {{path}}: {{error}}',
 	'api.listFailed': 'No se pudo listar la carpeta remota {{path}}: {{error}}',
+	'error.unauthorized': 'La sesión ha expirado o se denegó el acceso. Vuelve a iniciar sesión en los ajustes y comprueba los permisos ({{error}})',
 	'ui.statusView.remoteQueryFailed': 'Estado remoto no disponible',
 	'ui.statusView.remoteQueryError': 'Error en la consulta remota: {{error}}',
 
@@ -38,7 +39,7 @@ export default {
 	'safety.conflictPreserved': 'Conflicto resuelto conservando el contenido divergente.',
 	'safety.busy': 'Ya hay una sincronización en curso.',
 	'safety.massDelete': 'Eliminación masiva bloqueada. Revisa los archivos eliminados y recupéralos antes de reintentar.',
-	'safety.largeFile': 'Sincronización detenida: el archivo supera el límite de 50 MB: {{path}}.',
+	'safety.largeFile': 'Sincronización detenida: el archivo supera el límite de {{limit}} MB: {{path}}.',
 	'safety.dsmTeamFolder': 'Habilita el recurso "{{share}}" en Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
@@ -100,6 +101,9 @@ export default {
 	'browser.empty': 'Carpeta vacía',
 	'browser.selectFolder': 'Seleccionar esta carpeta',
 	'browser.selectValid': 'Por favor, selecciona una carpeta válida',
+
+	'settings.maxFileSize.name': 'Tamaño máximo de archivo (MB)',
+	'settings.maxFileSize.desc': 'Tamaño máximo permitido por archivo durante la sincronización (1-1024 MB, predeterminado 50 MB). Valores mayores aumentan el uso de memoria y pueden provocar cierres inesperados en dispositivos móviles.',
 
 	'settings.debugMode.name': 'Modo depuración',
 	'settings.debugMode.desc': 'Activa registros detallados de las peticiones y respuestas de la API en la consola de desarrollador. Útil para diagnosticar problemas de sincronización.',
