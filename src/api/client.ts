@@ -203,7 +203,8 @@ export class SynologyClient {
 		this.debugLog('listFiles', { path });
 		return readAllPages(async (offset, limit) => {
 			const endpoint = '/api/SynologyDrive/default/v2/files/list';
-			const page = pageRequest(offset, limit, { path });
+			// 列表分页显式按名称升序排序，避免跨页顺序漂移导致重复或漏项
+			const page = pageRequest(offset, limit, { path, sort_by: 'name', sort_direction: 'asc' });
 			const response = await this.request(`${endpoint}?${page.query}`, page.body, 'POST');
 			return response.json;
 		}, item => item.name);

@@ -91,7 +91,7 @@ export default {
 	'settings.otp.name': 'Código OTP 2FA (opcional)',
 	'settings.otp.desc': 'Déjalo vacío si el 2FA está deshabilitado en tu NAS. Se limpia automáticamente tras un inicio de sesión exitoso.',
 	'settings.syncFolder.name': 'Carpeta de sincronización destino',
-	'settings.syncFolder.desc': 'Destino de sincronización en el NAS. Mi unidad: /mydrive/ObsidianSync o /ObsidianSync. Carpeta de equipo: /team-folders/obsidian.',
+	'settings.syncFolder.desc': 'Destino de sincronización en el NAS. Mi unidad: /mydrive/ObsidianSync o /ObsidianSync. Carpeta de equipo: /team-folders/Share/ObsidianSync.',
 	'settings.syncFolder.browse': 'Examinar...',
 	'browser.title': 'Seleccionar carpeta remota',
 	'browser.myDrive': 'Mi unidad (My Drive)',

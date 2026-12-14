@@ -5,7 +5,7 @@ interface ListResponse {
     data: { items: Record<string, unknown>[]; total?: number; has_more?: boolean };
 }
 
-/** DSM applies offset from the JSON body. Query offset alone repeats the first page. */
+/** DSM 从 JSON body 读取 offset/limit，同时在 query 保留相同分页参数以兼容各版本。 */
 export function pageRequest(
     offset: number,
     limit: number,
@@ -17,8 +17,6 @@ export function pageRequest(
             ...query,
             offset: String(offset),
             limit: String(limit),
-            sort_by: 'name',
-            sort_direction: 'asc',
         }),
         body: { ...body, offset, limit },
     };

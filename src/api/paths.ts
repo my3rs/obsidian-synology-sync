@@ -52,13 +52,22 @@ function isTeamFolder(item: unknown): item is { name?: string } {
     return !!item && typeof item === 'object';
 }
 
-/** Accept either the team-folder items array or the Drive list response. success:false is an API failure. */
+function assertValidSyncPath(path: string): void {
+    // 校验同步根目录不能是单文件引用，且不能包含反斜杠、控制字符或相对路径段
+    if (/^(?:id:|link:)/.test(path) || path.includes('\\') || [...path].some(char => char.charCodeAt(0) < 32)
+        || path.split('/').some(part => part === '.' || part === '..')) {
+        throw new Error(t('safety.invalidResponse'));
+    }
+}
+
+/** 接受团队资料夹数组或 Drive 列表响应；非法结构统一按无效响应处理。 */
 function teamFolderItems(payload: unknown): readonly { name?: string }[] {
     if (Array.isArray(payload)) return payload.filter(isTeamFolder);
     const response = payload as { success?: boolean; data?: { items?: unknown } } | null;
-    if (response?.success === false) throw new Error(t('safety.invalidResponse'));
-    const items = response?.success === true ? response.data?.items : undefined;
-    return Array.isArray(items) ? items.filter(isTeamFolder) : [];
+    if (response?.success !== true || !Array.isArray(response.data?.items)) {
+        throw new Error(t('safety.invalidResponse'));
+    }
+    return response.data.items.filter(isTeamFolder);
 }
 
 /**
@@ -76,6 +85,8 @@ export function resolveDsmTeamFolder(folder: string, teamFolders: readonly { nam
 /** Resolve a DSM path once. Other paths keep normalizeRemoteFolder behavior and do not list team folders. */
 export async function resolveRemoteSyncFolder(folder: string, client: { getTeamFolders(): Promise<unknown> }): Promise<string> {
     if (!parseDsmVolumePath(folder)) return normalizeRemoteFolder(folder);
+    // 请求团队资料夹列表前先校验路径合法性，避免对恶意/非法路径发起无效网络请求
+    assertValidSyncPath(normalizeRemoteFolder(folder));
     return resolveDsmTeamFolder(folder, teamFolderItems(await client.getTeamFolders()));
 }
 
@@ -84,8 +95,6 @@ export function normalizeSyncFolder(folder: string): string {
     const dsm = parseDsmVolumePath(folder);
     if (dsm) throw unresolvedDsmShare(dsm.share);
     const path = normalizeRemoteFolder(folder);
-    // The documented link form is a single reference, not link:token/child.
-    if (/^(?:id:|link:)/.test(path) || path.includes('\\') || [...path].some(char => char.charCodeAt(0) < 32)
-        || path.split('/').some(part => part === '.' || part === '..')) throw new Error(t('safety.invalidResponse'));
+    assertValidSyncPath(path);
     return path;
 }

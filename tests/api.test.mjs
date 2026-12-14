@@ -105,8 +105,8 @@ test('search uses documented query pagination and folder type',async()=>{
         const offset=Number(query.get('offset'));
         offsets.push(offset);
         assert.equal(query.get('limit'),'200');
-        assert.equal(query.get('sort_by'),'name');
-        assert.equal(query.get('sort_direction'),'asc');
+        assert.equal(query.get('sort_by'),null);
+        assert.equal(query.get('sort_direction'),null);
         assert.deepEqual(JSON.parse(req.body),{location:'/mydrive',file_type:'folder',start_date:0,time:'modified_time',offset,limit:200});
         return response({success:true,data:{total:3,items:offset===0?[{file_id:'1',name:'same'},{file_id:'2',name:'same'}]:[{file_id:'3',name:'last'}]}});
     };

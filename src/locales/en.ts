@@ -92,7 +92,7 @@ export default {
 	'settings.otp.name': '2FA OTP Code (Optional)',
 	'settings.otp.desc': 'Leave empty if 2FA is disabled on your NAS. Cleared automatically on success.',
 	'settings.syncFolder.name': 'Target Sync Folder',
-	'settings.syncFolder.desc': 'Sync target on the NAS. My Drive: /mydrive/ObsidianSync or /ObsidianSync. Team Folder: /team-folders/obsidian.',
+	'settings.syncFolder.desc': 'Sync target on the NAS. My Drive: /mydrive/ObsidianSync or /ObsidianSync. Team Folder: /team-folders/Share/ObsidianSync.',
 	'settings.syncFolder.browse': 'Browse',
 	'browser.title': 'Select Remote Folder',
 	'browser.myDrive': 'My Drive',

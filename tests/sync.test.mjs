@@ -285,7 +285,12 @@ test('DSM volume paths resolve to a Team Folder and are not listed',async()=>{
     });
     assert.equal(lists,0);
     assert.throws(()=>normalizeSyncFolder('/volume1/obsidian'),/Team Folder/);
-    await assert.rejects(resolveRemoteSyncFolder('/volume1/obsidian',{async getTeamFolders(){return {success:false,error:{code:120}};}}),/invalid response/i);
+    for (const bad of [{success:false,error:{code:120}}, null, {}, {success:true,data:{}}, {success:true,data:{items:'bad'}}]) {
+        await assert.rejects(resolveRemoteSyncFolder('/volume1/obsidian',{async getTeamFolders(){return bad;}}),/invalid response/i);
+    }
+    let teamCalls=0;
+    await assert.rejects(resolveRemoteSyncFolder('/volume1/obsidian/../secret',{async getTeamFolders(){teamCalls++;return [];}}),/invalid response/i);
+    assert.equal(teamCalls,0);
 });
 test('legacy metadata contract returns null for code 1003',async()=>{
     globalThis.mockRequest=async()=>response({success:false,error:{code:1003}});
@@ -318,7 +323,7 @@ test('listRemoteFiles returns every name when a stable total needs a second page
         assert.deepEqual(body,{offset,limit:200});
         return response({success:true,data:{total:names.length,items:names.slice(offset,offset+200).map(name=>({name,type:'file'}))}});
     };
-    const items=await listRemoteFiles(new SynologyClient('https://nas.test','user'),'/team-folders/obsidian/exobrain/Zettlekasten');
+    const items=await listRemoteFiles(new SynologyClient('https://nas.test','user'),'/team-folders/share/notes');
     assert.deepEqual(items.map(item=>item.name),names);assert.deepEqual(offsets,[0,200]);
 });
 test('listRemoteFiles rejects a has_more listing that omits total',async()=>{
