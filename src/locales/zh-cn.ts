@@ -39,6 +39,7 @@ export default {
 	'safety.busy': "已有同步正在运行。",
 	'safety.massDelete': "已阻止批量删除。请检查并恢复被删除的文件后重试。",
 	'safety.largeFile': "同步已停止：文件超过 50 MB 限制：{{path}}。",
+	'safety.dsmTeamFolder': '请在 Synology Drive Admin Console → Team Folder 中启用共享文件夹“{{share}}”。',
 
 	'plugin.name': 'Synology Sync',
 
@@ -93,7 +94,7 @@ export default {
 	'settings.otp.name': '两步验证码 (选填)',
 	'settings.otp.desc': '如果群晖未开启双重验证，请留空。填入验证成功后会自动清空。',
 	'settings.syncFolder.name': '同步目标文件夹',
-	'settings.syncFolder.desc': '群晖上的同步目标文件夹 (例如: /team-folders/团队名/ObsidianSync)',
+	'settings.syncFolder.desc': '群晖上的同步目标。我的文件：/mydrive/ObsidianSync 或 /ObsidianSync。团队资料夹：/team-folders/obsidian。',
 	'settings.syncFolder.browse': '浏览...',
 	'browser.title': '选择远程目录',
 	'browser.myDrive': '我的文件 (My Drive)',

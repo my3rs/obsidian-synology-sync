@@ -2,7 +2,7 @@ import { ItemView, WorkspaceLeaf, setIcon } from 'obsidian';
 import type SynologySyncPlugin from '../main';
 import { SyncState } from '../sync/state';
 import { t } from '../locales';
-import { normalizeRemoteFolder, remoteFilePath } from '../api/paths';
+import { remoteFilePath, resolveRemoteSyncFolder } from '../api/paths';
 import { syncTarget } from '../sync/remote-access';
 import { ManifestManager, SyncManifest } from '../sync/manifest';
 
@@ -92,10 +92,11 @@ export class SyncStatusView extends ItemView {
             const client = await this.plugin.getClient();
             const { syncFolder } = this.plugin.settings;
             if (syncFolder) {
-                const manager = new ManifestManager(client, normalizeRemoteFolder(syncFolder));
+                const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
+                const manager = new ManifestManager(client, remoteFolder);
                 remoteManifest = await manager.downloadManifest();
 
-                const targetPath = remoteFilePath(syncFolder, activeFile.path);
+                const targetPath = remoteFilePath(remoteFolder, activeFile.path);
                 remoteMetadata = (await client.getMetadata(targetPath)) as RemoteMetadata | null;
                 if (remoteMetadata === null) remoteError = t('ui.statusView.remoteQueryFailed');
             }
