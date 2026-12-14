@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const bundle = await build({
-    stdin: { contents: "export {SynologyClient} from './src/api/client';", resolveDir: process.cwd() },
+    stdin: { contents: "export {SynologyClient} from './src/api/client'; export {SynologyApiError,isAuthError,formatApiError} from './src/api/response';", resolveDir: process.cwd() },
     bundle: true, format: 'esm', platform: 'node', write: false,
     plugins: [{ name: 'obsidian-double', setup(b) {
         b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'mock' }));
@@ -12,7 +12,7 @@ const bundle = await build({
             export const requestUrl=req=>globalThis.mockRequest(req);` }));
     } }]
 });
-const { SynologyClient } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=synology-api-test.js').toString('base64'));
+const { SynologyClient, SynologyApiError, isAuthError, formatApiError } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=synology-api-test.js').toString('base64'));
 globalThis.window ??= {setTimeout};
 const client = () => new SynologyClient('https://nas.test', 'user', 'password');
 const bytes = text => new TextEncoder().encode(text).buffer;
@@ -177,4 +177,25 @@ test('parent creation cannot replace a file or ignore an unreadable parent',asyn
 test('login requires a usable session ID',async()=>{
     globalThis.mockRequest=async()=>response({success:true,data:{}});
     await assert.rejects(client().login());
+});
+
+test('logout posts _sid to v2 logout endpoint and ignores network failures',async()=>{
+    let captured;
+    globalThis.mockRequest=async req=>{captured=req;return response({success:true});};
+    await client().logout('old-sid');
+    assert.equal(captured.url,'https://nas.test/api/SynologyDrive/default/v2/logout');
+    assert.equal(captured.method,'POST');
+    assert.deepEqual(JSON.parse(captured.body),{_sid:'old-sid'});
+    globalThis.mockRequest=async()=>{throw new Error('network down');};
+    await client().logout('old-sid');
+});
+
+test('auth errors are detected across wrapped errors and formatted with actionable guidance',()=>{
+    const apiErr=new SynologyApiError(1002,401);
+    const wrapped=Object.assign(new Error('Failed to list folder (/mydrive): HTTP 401: API Error Code: 1002'),{originalError:apiErr});
+    assert.equal(isAuthError(apiErr),true);
+    assert.equal(isAuthError(wrapped),true);
+    assert.equal(isAuthError(new SynologyApiError(1000,400)),false);
+    assert.match(formatApiError(apiErr),/Session expired or access denied.*HTTP 401: API Error Code: 1002/);
+    assert.equal(formatApiError(new SynologyApiError(1000,400)),'HTTP 400: API Error Code: 1000');
 });

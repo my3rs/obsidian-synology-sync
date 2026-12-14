@@ -1,5 +1,6 @@
 import { App, Modal, Setting, setIcon, Notice } from 'obsidian';
 import { SynologyClient } from '../api/client';
+import { formatApiError } from '../api/response';
 import { t } from '../locales';
 
 
@@ -159,7 +160,7 @@ export class RemoteFolderModal extends Modal {
             this.contentContainer.empty();
             const errDiv = this.contentContainer.createDiv({ cls: 'syno-error' });
             errDiv.setCssStyles({ color: 'var(--text-error)' });
-            errDiv.setText((e as Error).message || String(e));
+            errDiv.setText(formatApiError(e));
         }
     }
 

@@ -164,6 +164,32 @@ export class SynologyClient {
 	}
 
 	/**
+	 * 登出指定会话 (Sign out)，尽力清理 NAS 侧残留会话，失败不阻塞后续流程
+	 */
+	async logout(sid?: string): Promise<void> {
+		const targetSid = sid ?? this.sid;
+		if (!this.baseUrl || !targetSid) return;
+
+		try {
+			const url = new URL(this.baseUrl + '/api/SynologyDrive/default/v2/logout');
+			await this.safeRequestUrl({
+				url: url.toString(),
+				method: 'POST',
+				headers: {
+					'Accept': 'application/json',
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify({ _sid: targetSid }),
+				throw: false,
+			}, 1);
+		} catch (e: unknown) {
+			this.debugLog('logout ignored error', e);
+		} finally {
+			if (this.sid === targetSid) this.sid = undefined;
+		}
+	}
+
+	/**
 	 * 测试连接 (使用 login 接口验证)
 	 */
 	async testConnection(): Promise<boolean> {

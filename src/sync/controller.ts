@@ -5,6 +5,7 @@ import type { SyncEngine } from './engine';
 import { DeletionTracker } from './deletions';
 import { syncTarget } from './remote-access';
 import { isSyncablePath, isSyncWrite } from '../fs/local';
+import { formatApiError, isAuthError } from '../api/response';
 import { t } from '../locales';
 import { SyncLockedError } from './manifest';
 import { SyncQueue } from './queue';
@@ -215,9 +216,16 @@ export class SyncController {
                     return;
                 }
                 console.error('[SynologySync] Sync error', error);
+                if (isAuthError(error)) {
+                    // 会话失效或无权限时清空 sid，防止后台定时器持续发起无效请求
+                    this.plugin.settings.sid = '';
+                    this.session = '';
+                    this.pending = false;
+                    void this.plugin.saveSettings();
+                }
                 this.showStatus('error');
                 this.hideNotice();
-                new Notice(t(failureKey, { error: error instanceof Error ? error.message : String(error) }));
+                new Notice(t(failureKey, { error: formatApiError(error) }));
             }
         } finally {
             this.active = null;

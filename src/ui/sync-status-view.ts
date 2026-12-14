@@ -3,6 +3,7 @@ import type SynologySyncPlugin from '../main';
 import { SyncState } from '../sync/state';
 import { t } from '../locales';
 import { remoteFilePath, resolveRemoteSyncFolder } from '../api/paths';
+import { formatApiError } from '../api/response';
 import { syncTarget } from '../sync/remote-access';
 import { ManifestManager, SyncManifest } from '../sync/manifest';
 
@@ -101,7 +102,7 @@ export class SyncStatusView extends ItemView {
                 if (remoteMetadata === null) remoteError = t('ui.statusView.remoteQueryFailed');
             }
         } catch (e) {
-            remoteError = e instanceof Error ? e.message : String(e);
+            remoteError = formatApiError(e);
             console.error('Failed to fetch remote metadata', e);
         }
         

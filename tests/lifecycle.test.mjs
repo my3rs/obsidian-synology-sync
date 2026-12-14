@@ -6,6 +6,7 @@ const bundle = await build({
     stdin: { contents: `export {SyncController} from './src/sync/controller';
         export {LocalFS,isSyncWrite} from './src/fs/local';
         export {SyncLockedError} from './src/sync/manifest';
+        export {SynologyApiError} from './src/api/response';
         export {SyncQueue} from './src/sync/queue';
         export {registerSyncTriggers} from './src/sync/triggers';
         export {renderSyncStatus} from './src/ui/status-bar';
@@ -20,7 +21,7 @@ const bundle = await build({
             export const getLanguage=()=> 'en';export const requestUrl=()=> {throw Error('Unexpected network');};` }));
     } }]
 });
-const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, TFile, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, SynologyApiError, TFile, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 Error.stackTraceLimit=3;
 const flush=async()=>{for(let i=0;i<25;i++)await Promise.resolve();};
 const bytes=value=>new TextEncoder().encode(value).buffer;
@@ -237,4 +238,18 @@ test('binary replacement checks its final read before overwriting',async()=>{
     d.contents.set('a.md',new Uint8Array([255,2]).buffer);
     await assert.rejects(fs.writeChecked('a.md',new Uint8Array([255,3]).buffer,original),/File changed/);
     assert.deepEqual([...new Uint8Array(d.contents.get('a.md'))],[255,2]);d.controller.dispose();
+});
+
+test('HTTP 401 auth errors clear SID, stop background retries, and show actionable guidance',async t=>{
+    t.mock.method(console,'error',()=>{});
+    const d=setup();d.setOperation(async()=>{throw new SynologyApiError(1002,401);});
+    await d.ready();
+    assert.equal(d.plugin.settings.sid,'');
+    assert.equal(d.states.at(-1),'error');
+    assert.equal(d.timers.size,0);
+    assert.match(Notice.messages.at(-1),/Session expired or access denied.*HTTP 401: API Error Code: 1002/);
+    const callsBefore=d.calls.length;
+    await d.controller.runSync(false);
+    assert.equal(d.calls.length,callsBefore);
+    d.controller.dispose();
 });
