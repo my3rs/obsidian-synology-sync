@@ -15,7 +15,8 @@ export {SynologyClient} from './src/api/client';
 export {normalizeRemoteFolder,normalizeSyncFolder,parseDsmVolumePath,remoteFilePath,resolveDsmTeamFolder,resolveRemoteSyncFolder} from './src/api/paths';
 export {listRemoteFiles,readRemoteRecord} from './src/sync/remote-access';
 export {diagnoseLockRead} from './src/sync/lock-diagnostics';
-export {withRemoteDiagnostics} from './src/sync/remote-diagnostics';`, resolveDir: process.cwd() },
+export {withRemoteDiagnostics} from './src/sync/remote-diagnostics';
+export {normalizeMaxFileSizeMB} from './src/sync/validation';`, resolveDir: process.cwd() },
     bundle: true, format: 'esm', platform: 'node', write: false,
     plugins: [{ name: 'obsidian-double', setup(b) {
         b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'mock' }));
@@ -26,7 +27,7 @@ export const getLanguage=()=> 'en';
 export const requestUrl=(req)=>globalThis.mockRequest(req);` }));
     } }]
 });
-const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, normalizeSyncFolder, parseDsmVolumePath, remoteFilePath, resolveDsmTeamFolder, resolveRemoteSyncFolder, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, normalizeSyncFolder, parseDsmVolumePath, remoteFilePath, resolveDsmTeamFolder, resolveRemoteSyncFolder, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead, normalizeMaxFileSizeMB} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 globalThis.crypto ??= webcrypto;
 globalThis.window ??= {setTimeout};
 Error.stackTraceLimit = 3;
@@ -608,4 +609,28 @@ test('view folder preparation never tries to create its virtual roots',async()=>
     r.createFolder=async(path,action)=>{paths.push(path);return create(path,action);};
     await withRemoteDiagnostics(r).ensureRemoteFolder('/views/shared/notes');
     assert.deepEqual(paths,['/views/shared/notes']);
+});
+
+test('configurable max file size limit enforces custom threshold and normalizes invalid values',async()=>{
+    assert.equal(normalizeMaxFileSizeMB(undefined),50);
+    assert.equal(normalizeMaxFileSizeMB('abc'),50);
+    assert.equal(normalizeMaxFileSizeMB(0),50);
+    assert.equal(normalizeMaxFileSizeMB(-10),50);
+    assert.equal(normalizeMaxFileSizeMB(150.8),150);
+    assert.equal(normalizeMaxFileSizeMB(5000),1024);
+
+    const r=new Remote();const d=device(r,{'big.bin':'payload'});
+    d.app.vault.getAbstractFileByPath('big.bin').stat.size=60*1024*1024;
+
+    // 默认 50 MB 上限应拦截 60 MB 文件
+    await assert.rejects(d.sync(),/50 MB.*big\.bin/);
+
+    // 自定义 20 MB 上限时报错信息应反映实际阈值
+    const smallLimitEngine=new SyncEngine(d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,20);
+    await assert.rejects(smallLimitEngine.runSync(true),/20 MB.*big\.bin/);
+
+    // 调高至 150 MB 后应允许同步通过
+    const largeLimitEngine=new SyncEngine(d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,150);
+    await largeLimitEngine.runSync(true);
+    assert.equal(text(r.files.get(root+'/big.bin')),'payload');
 });

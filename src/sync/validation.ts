@@ -10,3 +10,14 @@ export function validPath(path: string): boolean {
 export function isHash(value: unknown): value is string {
     return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
+
+export const DEFAULT_MAX_FILE_SIZE_MB = 50;
+export const MIN_MAX_FILE_SIZE_MB = 1;
+export const MAX_MAX_FILE_SIZE_MB = 1024;
+
+/** 规范化单文件大小上限（MB），非法值回退默认值并限制在安全范围内 */
+export function normalizeMaxFileSizeMB(value: unknown): number {
+    const num = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(num) || num < MIN_MAX_FILE_SIZE_MB) return DEFAULT_MAX_FILE_SIZE_MB;
+    return Math.min(MAX_MAX_FILE_SIZE_MB, Math.floor(num));
+}

@@ -3,6 +3,12 @@ import { ConfirmModal } from './ui/confirm-modal';
 import SynologySyncPlugin from './main';
 import { SynologyClient } from './api/client';
 import { t } from './locales';
+import {
+	DEFAULT_MAX_FILE_SIZE_MB,
+	MAX_MAX_FILE_SIZE_MB,
+	MIN_MAX_FILE_SIZE_MB,
+	normalizeMaxFileSizeMB,
+} from './sync/validation';
 
 export interface SynologySyncSettings {
 	nasUrl: string;
@@ -13,6 +19,7 @@ export interface SynologySyncSettings {
 	syncFolder: string;
 	lastSyncTime?: number;
 	debugMode?: boolean;
+	maxFileSizeMB?: number;
 }
 
 export const DEFAULT_SETTINGS: SynologySyncSettings = {
@@ -23,6 +30,7 @@ export const DEFAULT_SETTINGS: SynologySyncSettings = {
 	sid: '',
 	syncFolder: '/ObsidianSync',
 	debugMode: false,
+	maxFileSizeMB: DEFAULT_MAX_FILE_SIZE_MB,
 };
 
 // @ts-expect-error TS2515: Obsidian 1.13 uses getSettingDefinitions; installed typings still require display.
@@ -156,11 +164,13 @@ export class SynologySyncSettingTab extends PluginSettingTab {
 									.setButtonText(this.plugin.settings.sid ? t('settings.testConn.btn.relogin') : t('settings.testConn.btn.test'))
 									.setCta()
 									.onClick(async () => {
-										const { nasUrl, username, password, otpCode } = this.plugin.settings;
+										const { nasUrl, username, password, otpCode, sid: previousSid } = this.plugin.settings;
 										const client = new SynologyClient(nasUrl, username, password, otpCode);
 										
 										try {
 											btn.setDisabled(true);
+											// 重新登录前尽力登出旧会话，避免 NAS 侧残留失效 session
+											if (previousSid) await client.logout(previousSid);
 											const sid = await client.login();
 											// Discard a login response if the user edited its connection while awaiting the NAS.
 											const current = this.plugin.settings;
@@ -177,6 +187,37 @@ export class SynologySyncSettingTab extends PluginSettingTab {
 											new Notice(t('notice.connFailed', { error: errorMsg }));
 										} finally { btn.setDisabled(false); }
 									});
+							});
+						}
+					},
+					{
+						id: "maxFileSizeMB",
+						name: t('settings.maxFileSize.name'),
+						description: t('settings.maxFileSize.desc'),
+						render: (setting: Setting) => {
+							setting.addText((text) => {
+								text.inputEl.type = 'number';
+								text.inputEl.min = String(MIN_MAX_FILE_SIZE_MB);
+								text.inputEl.max = String(MAX_MAX_FILE_SIZE_MB);
+								text.inputEl.step = '1';
+								text
+									.setPlaceholder(String(DEFAULT_MAX_FILE_SIZE_MB))
+									.setValue(String(normalizeMaxFileSizeMB(this.plugin.settings.maxFileSizeMB)))
+									.onChange(async (value) => {
+										const parsed = Number(value.trim());
+										if (!Number.isFinite(parsed) || parsed < MIN_MAX_FILE_SIZE_MB || parsed > MAX_MAX_FILE_SIZE_MB) return;
+										this.plugin.settings.maxFileSizeMB = Math.floor(parsed);
+										await this.plugin.saveSettings();
+									});
+								// 失焦时将空值或越界输入规范化回显，避免界面与实际生效值不一致
+								text.inputEl.addEventListener('blur', () => {
+									const normalized = normalizeMaxFileSizeMB(text.getValue().trim());
+									text.setValue(String(normalized));
+									if (this.plugin.settings.maxFileSizeMB !== normalized) {
+										this.plugin.settings.maxFileSizeMB = normalized;
+										void this.plugin.saveSettings();
+									}
+								});
 							});
 						}
 					},

@@ -10,7 +10,7 @@ import { DeletionTracker } from './deletions';
 import { RemoteTransaction } from './transaction';
 import { PlanExecutor } from './executor';
 import { scanRemote } from './remote-scan';
-import { validPath } from './validation';
+import { DEFAULT_MAX_FILE_SIZE_MB, normalizeMaxFileSizeMB, validPath } from './validation';
 import { normalizeSyncFolder } from '../api/paths';
 import { withRemoteDiagnostics } from './remote-diagnostics';
 import { hasRemoteFile } from './remote-access';
@@ -25,7 +25,8 @@ export class SyncEngine {
     private isSyncing = false;
 
     constructor(private app: App, private client: SynologyClient, private state: SyncState,
-        private logger: SyncLogger, private remoteFolder: string, private deletions = new DeletionTracker(), private signal?: AbortSignal) {
+        private logger: SyncLogger, private remoteFolder: string, private deletions = new DeletionTracker(),
+        private signal?: AbortSignal, private maxFileSizeMB = DEFAULT_MAX_FILE_SIZE_MB) {
         this.client = withRemoteDiagnostics(client);
         this.remoteFolder = normalizeSyncFolder(remoteFolder);
         this.manager = new ManifestManager(this.client, this.remoteFolder);
@@ -162,11 +163,13 @@ export class SyncEngine {
 
     private async detectLocalChanges(): Promise<Map<string, LocalFileInfo>> {
         const files = new Map<string, LocalFileInfo>();
+        const maxSizeMB = normalizeMaxFileSizeMB(this.maxFileSizeMB);
+        const maxSizeBytes = maxSizeMB * 1024 * 1024;
         for (const file of this.app.vault.getFiles()) {
             assertActive(this.signal);
             if (file.path.startsWith(this.app.vault.configDir + '/') || file.path.split('/').some(part => part.startsWith('.'))) continue;
             if (!validPath(file.path)) throw new Error(t('safety.invalidManifest'));
-            if (file.stat.size > 50 * 1024 * 1024) throw new Error(t('safety.largeFile', { path: file.path }));
+            if (file.stat.size > maxSizeBytes) throw new Error(t('safety.largeFile', { path: file.path, limit: String(maxSizeMB) }));
             const buffer = await this.app.vault.readBinary(file);
             assertActive(this.signal);
             files.set(file.path, { hash: await calculateSHA256(buffer), mtime: file.stat.mtime });

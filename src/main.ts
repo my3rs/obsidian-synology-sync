@@ -11,6 +11,7 @@ import { resolveRemoteSyncFolder } from './api/paths';
 import { syncTarget } from './sync/remote-access';
 import { registerSyncTriggers } from './sync/triggers';
 import { renderSyncStatus } from './ui/status-bar';
+import { normalizeMaxFileSizeMB } from './sync/validation';
 
 
 import type { SyncLogger } from './sync/logger';
@@ -215,7 +216,8 @@ export default class SynologySyncPlugin extends Plugin {
 		const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
 		const target = syncTarget(nasUrl, username, syncFolder);
 		const state = new SyncState(this.app, this.manifest.dir!, target);
-		return new SyncEngine(this.app, client, state, this.logger, remoteFolder, this.controller.deletions, signal);
+		const maxFileSizeMB = normalizeMaxFileSizeMB(this.settings.maxFileSizeMB);
+		return new SyncEngine(this.app, client, state, this.logger, remoteFolder, this.controller.deletions, signal, maxFileSizeMB);
 	}
 
 	async runEngineSync(fullScan: boolean, showNotice = false) {
@@ -237,6 +239,7 @@ export default class SynologySyncPlugin extends Plugin {
 			DEFAULT_SETTINGS,
 			(await this.loadData()) as Partial<SynologySyncSettings>,
 		);
+		this.settings.maxFileSizeMB = normalizeMaxFileSizeMB(this.settings.maxFileSizeMB);
 	}
 
 	async saveSettings() {
