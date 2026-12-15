@@ -136,7 +136,9 @@ export class LocalFS {
 			currentPath = currentPath === '' ? folder : `${currentPath}/${folder}`;
 			const abstractFile = this.app.vault.getAbstractFileByPath(currentPath);
 			if (!abstractFile) {
-				await this.app.vault.createFolder(currentPath);
+				const folderPath = currentPath;
+				// 将同步自建的父目录纳入 syncWrites，避免触发 vault create 事件引发冗余同步
+				await this.mutate(folderPath, () => this.app.vault.createFolder(folderPath));
 			}
 		}
 	}

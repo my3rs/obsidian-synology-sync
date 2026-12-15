@@ -10,18 +10,19 @@ const bundle = await build({
         export {SyncQueue} from './src/sync/queue';
         export {registerSyncTriggers} from './src/sync/triggers';
         export {renderSyncStatus} from './src/ui/status-bar';
-        export {TFile,Notice} from 'obsidian';`, resolveDir: process.cwd() },
+        export {TFile,TFolder,Notice} from 'obsidian';`, resolveDir: process.cwd() },
     bundle: true, write: false, format: 'esm', platform: 'node',
     plugins: [{ name: 'obsidian-double', setup(b) {
         b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'mock' }));
         b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents: `
             export class TFile { constructor(path) {this.path=path;this.stat={mtime:1,size:1};} }
+            export class TFolder { constructor(path) {this.path=path;} }
             export class Notice { static messages=[]; constructor(message) {Notice.messages.push(message);} hide() {} setMessage(m) {Notice.messages.push(m);} }
             export const setIcon=(el,value)=>{el.icon=value;};export const setTooltip=(el,value)=>{el.tooltip=value;};
             export const getLanguage=()=> 'en';export const requestUrl=()=> {throw Error('Unexpected network');};` }));
     } }]
 });
-const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, SynologyApiError, TFile, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, SynologyApiError, TFile, TFolder, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 Error.stackTraceLimit=3;
 const flush=async()=>{for(let i=0;i<25;i++)await Promise.resolve();};
 const bytes=value=>new TextEncoder().encode(value).buffer;
@@ -38,7 +39,7 @@ function setup(configured=true) {
             process:async(file,fn)=>{const value=fn(new TextDecoder().decode(contents.get(file.path)));contents.set(file.path,bytes(value));controller.fileChanged(file);return value;},
             modifyBinary:async(file,value)=>{contents.set(file.path,value);controller.fileChanged(file);},
             createBinary:async(path,value)=>{const file=new TFile(path);files.set(path,file);contents.set(path,value);controller.fileChanged(file);},
-            createFolder:async()=>{}},
+            createFolder:async path=>{const folder=new TFolder(path);controller.fileChanged(folder);}},
         fileManager:{trashFile:async file=>{files.delete(file.path);contents.delete(file.path);controller.fileChanged(file,file.path);}},
         workspace:{trigger:event=>events.push(event),getActiveFile:()=>files.get('a.md')}};
     const plugin={app,settings:{nasUrl:configured?'https://nas.test':'',username:'user',password:'password',sid:configured?'sid':'',syncFolder:'/mydrive/test'},
@@ -251,5 +252,59 @@ test('HTTP 401 auth errors clear SID, stop background retries, and show actionab
     const callsBefore=d.calls.length;
     await d.controller.runSync(false);
     assert.equal(d.calls.length,callsBefore);
+    d.controller.dispose();
+});
+
+test('wrapped HTTP 200 business auth errors preserve error chain and clear SID',async t=>{
+    t.mock.method(console,'error',()=>{});
+    const d=setup();
+    const apiErr=new SynologyApiError(119,200);
+    const diagErr=Object.assign(new Error('Failed to list folder (/mydrive/test): API Error Code: 119'),{originalError:apiErr});
+    const listErr=Object.assign(new Error('Could not list remote folder /mydrive/test: Failed to list folder'),{originalError:diagErr});
+    const recordErr=Object.assign(new Error('Could not read sync record /mydrive/test/.sync_manifest.json'),{originalError:listErr});
+    d.setOperation(async()=>{throw recordErr;});
+    await d.ready();
+    assert.equal(d.plugin.settings.sid,'');
+    assert.equal(d.states.at(-1),'error');
+    assert.equal(d.timers.size,0);
+    assert.match(Notice.messages.at(-1),/Session expired or access denied/);
+    d.controller.dispose();
+});
+
+test('LocalFS.ensureFolder suppresses self-triggered folder create events during nested sync writes',async()=>{
+    const d=setup();await d.ready();const fs=new LocalFS(d.app);
+    await fs.write('nested/sub/b.md',bytes('B'));
+    await fs.writeChecked('deep/dir/c.md',bytes('C'),null);
+    assert.equal(d.controller.pendingCount,0);
+    assert.equal(d.timers.size,0);
+    assert.equal(isSyncWrite(d.app,'nested'),false);
+    assert.equal(isSyncWrite(d.app,'nested/sub'),false);
+    assert.equal(isSyncWrite(d.app,'deep/dir'),false);
+    d.controller.dispose();
+});
+
+test('empty folder events do not pollute queue while non-empty folder operations only queue files',async()=>{
+    const d=setup();await d.ready();
+    // 新建、重命名、删除空文件夹不应增加待同步计数或触发定时同步
+    d.controller.fileChanged(new TFolder('empty'));
+    d.controller.fileChanged(new TFolder('empty-renamed'),'empty');
+    d.controller.fileChanged(new TFolder('empty-renamed'),'empty-renamed');
+    assert.equal(d.controller.pendingCount,0);
+    assert.equal(d.timers.size,0);
+
+    // 含子文件的文件夹重命名应仅将真实子文件路径加入队列，不把文件夹自身路径入队
+    const subFile=new TFile('dir1/note.md');
+    d.files.set(subFile.path,subFile);
+    d.controller.fileChanged(subFile);
+    await d.controller.runSync(false);
+    assert.equal(d.controller.pendingCount,0);
+
+    d.files.delete('dir1/note.md');
+    const movedFile=new TFile('dir2/note.md');
+    d.files.set(movedFile.path,movedFile);
+    d.controller.fileChanged(new TFolder('dir2'),'dir1');
+    const queued=[...new SyncQueue(d.app,'["https://nas.test","user","/mydrive/test"]').snapshot().keys()];
+    assert.deepEqual(queued.sort(),['dir1/note.md','dir2/note.md']);
+    assert.equal(d.controller.pendingCount,2);
     d.controller.dispose();
 });

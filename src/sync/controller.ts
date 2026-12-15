@@ -1,4 +1,4 @@
-import { Notice, TAbstractFile } from 'obsidian';
+import { Notice, TAbstractFile, TFile } from 'obsidian';
 import type SynologySyncPlugin from '../main';
 import type { SynologySyncSettings } from '../settings';
 import type { SyncEngine } from './engine';
@@ -91,27 +91,32 @@ export class SyncController {
 
     fileChanged(file?: TAbstractFile, deletedPath?: string): void {
         if (!this.ready || this.unloaded) return;
-        const removed = deletedPath && isSyncablePath(this.plugin.app, deletedPath) && !isSyncWrite(this.plugin.app, deletedPath);
-        const changed = file && isSyncablePath(this.plugin.app, file.path) && !isSyncWrite(this.plugin.app, file.path);
+        const isFile = file instanceof TFile;
+        const isDeleteEvent = Boolean(file && deletedPath && file.path === deletedPath);
+        const removed = Boolean(deletedPath && isSyncablePath(this.plugin.app, deletedPath) && !isSyncWrite(this.plugin.app, deletedPath));
+        const changed = Boolean(!isDeleteEvent && file && isSyncablePath(this.plugin.app, file.path) && !isSyncWrite(this.plugin.app, file.path));
         if (!removed && !changed) return;
-        this.pending = true;
         try {
-            if (removed) this.deletions.deleted(deletedPath);
             const paths = new Set<string>();
-            if (removed) {
-                paths.add(deletedPath);
+            if (removed && deletedPath) {
+                this.deletions.deleted(deletedPath);
+                // 仅将真实文件（TFile）或已观测子文件加入队列，避免文件夹路径污染待同步计数
+                if (!file || isFile) paths.add(deletedPath);
                 for (const path of this.deletions.pending) paths.add(path);
             }
-            if (changed) {
+            if (changed && file) {
                 // Observe only real files: a folder itself must never authorize deletion.
                 const descendants = this.plugin.app.vault.getFiles().map(value => value.path)
                     .filter(path => (path === file.path || path.startsWith(file.path + '/')) && isSyncablePath(this.plugin.app, path));
                 this.deletions.observe(descendants);
-                paths.add(file.path);
+                if (isFile) paths.add(file.path);
                 for (const path of descendants) paths.add(path);
             }
+            if (paths.size === 0) return;
+            this.pending = true;
             this.queue.mark(paths);
         } catch (error) {
+            this.pending = true;
             this.showStatus('error');
             new Notice(t('notice.queueSaveFailed', { error: error instanceof Error ? error.message : String(error) }));
             if (!this.active) this.schedule();
@@ -146,6 +151,9 @@ export class SyncController {
 
     async recoverLock(): Promise<void> {
         await this.run('rebuilding', async engine => {
+            if ('recoverInterruptedSync' in engine && typeof engine.recoverInterruptedSync === 'function') {
+                return engine.recoverInterruptedSync();
+            }
             await engine.recoverLock();
             return engine.runSync(true);
         }, true, 'notice.recoverLockSuccess', 'notice.recoverLockFailed', { acknowledge: true });
