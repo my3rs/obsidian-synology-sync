@@ -13,10 +13,13 @@ export {computeSyncPlan} from './src/sync/differ';
 export {TFile} from 'obsidian';
 export {SynologyClient} from './src/api/client';
 export {normalizeRemoteFolder,normalizeSyncFolder,parseDsmVolumePath,remoteFilePath,resolveDsmTeamFolder,resolveRemoteSyncFolder} from './src/api/paths';
-export {listRemoteFiles,readRemoteRecord} from './src/sync/remote-access';
+export {deleteRemoteAndWait,listRemoteFiles,readRemoteRecord} from './src/sync/remote-access';
 export {diagnoseLockRead} from './src/sync/lock-diagnostics';
 export {withRemoteDiagnostics} from './src/sync/remote-diagnostics';
-export {normalizeMaxFileSizeMB} from './src/sync/validation';`, resolveDir: process.cwd() },
+export {normalizeMaxFileSizeMB} from './src/sync/validation';
+export {default as enLocale} from './src/locales/en';
+export {default as zhCnLocale} from './src/locales/zh-cn';
+export {default as esLocale} from './src/locales/es';`, resolveDir: process.cwd() },
     bundle: true, format: 'esm', platform: 'node', write: false,
     plugins: [{ name: 'obsidian-double', setup(b) {
         b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'mock' }));
@@ -27,7 +30,7 @@ export const getLanguage=()=> 'en';
 export const requestUrl=(req)=>globalThis.mockRequest(req);` }));
     } }]
 });
-const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, normalizeSyncFolder, parseDsmVolumePath, remoteFilePath, resolveDsmTeamFolder, resolveRemoteSyncFolder, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead, normalizeMaxFileSizeMB} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {SyncEngine, SyncState, ManifestManager, DeletionTracker, computeSyncPlan, TFile, SynologyClient, normalizeRemoteFolder, normalizeSyncFolder, parseDsmVolumePath, remoteFilePath, resolveDsmTeamFolder, resolveRemoteSyncFolder, deleteRemoteAndWait, listRemoteFiles, readRemoteRecord, withRemoteDiagnostics, diagnoseLockRead, normalizeMaxFileSizeMB, enLocale, zhCnLocale, esLocale} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 globalThis.crypto ??= webcrypto;
 globalThis.window ??= {setTimeout};
 Error.stackTraceLimit = 3;
@@ -367,7 +370,9 @@ test('existing manifest is read without a directory listing',async()=>{
     const manager=new ManifestManager(r,root);assert.equal((await manager.downloadManifest()).files['a.md'].hash,await hash(bytes('A')));
 });
 test('exclusive lock acquisition no longer requires directory enumeration',async()=>{
-    const r=new Remote();r.listFiles=async()=>{throw Error('API Error Code: 1003');};const manager=new ManifestManager(r,root);await manager.acquireLock('A');await manager.releaseLock('A');
+    const r=new Remote();const list=r.listFiles.bind(r);r.listFiles=async()=>{throw Error('API Error Code: 1003');};
+    const manager=new ManifestManager(r,root);await manager.acquireLock('A');
+    r.listFiles=list;await manager.releaseLock('A');
 });
 test('failed optional-record read is not converted to an empty manifest',async()=>{
     const r=new Remote();r.listFiles=async()=>{throw Error('API Error Code: 1003');};
@@ -633,4 +638,131 @@ test('configurable max file size limit enforces custom threshold and normalizes 
     const largeLimitEngine=new SyncEngine(d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,150);
     await largeLimitEngine.runSync(true);
     assert.equal(text(r.files.get(root+'/big.bin')),'payload');
+});
+
+test('async remote deletion waits until lock and pending journal disappear before returning',async()=>{
+    const r=new Remote();
+    const pendingDeletes=new Map();
+    const origDelete=r.deleteFile.bind(r);
+    const origList=r.listFiles.bind(r);
+    r.deleteFile=async path=>{
+        r.fail?.('delete',path);
+        // 模拟 NAS 后台异步删除：调用 delete 后目标在前 2 次列目录中仍可见
+        pendingDeletes.set(path,2);
+        return {success:true,data:{async_task_id:'task-1'}};
+    };
+    r.listFiles=async path=>{
+        const res=await origList(path);
+        for(const [target,remaining] of [...pendingDeletes.entries()]){
+            if(target.startsWith(path+'/')){
+                if(remaining<=1){
+                    pendingDeletes.delete(target);
+                    await origDelete(target);
+                }else{
+                    pendingDeletes.set(target,remaining-1);
+                }
+            }
+        }
+        return res;
+    };
+    const d=device(r,{'a.md':'A'});
+    await d.sync();
+    // 上一轮释放锁已确认彻底消失，紧接着再次同步不应撞上虚假锁冲突或残留 pending
+    assert.equal(r.folders.has(root+'/.sync_lock'),false);
+    assert.equal(r.files.has(root+'/.sync_pending.json'),false);
+    await d.sync();
+    assert.equal(text(r.files.get(root+'/a.md')),'A');
+});
+
+test('deleteRemoteAndWait fails closed when remote deletion stays pending past retries',async()=>{
+    const r=new Remote();
+    r.folders.add(root+'/.sync_lock');
+    // 模拟远端异步删除一直未完成
+    r.deleteFile=async()=>({success:true,data:{async_task_id:'task-stuck'}});
+    await assert.rejects(
+        deleteRemoteAndWait(r,root+'/.sync_lock',undefined,[5,10]),
+        /Remote deletion is still in progress/
+    );
+});
+
+test('successful upload transaction cleans up .sync_pending_data alongside .sync_pending.json',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'A'});
+    await d.sync();
+    assert.equal(r.files.has(root+'/.sync_pending.json'),false);
+    assert.equal(r.files.has(root+'/.sync_pending_data'),false);
+    assert.equal(text(r.files.get(root+'/a.md')),'A');
+});
+
+test('recoverInterruptedSync breaks deadlock from corrupted or missing pending payload without losing data',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'local version'});
+    r.fail=(op,path)=>{if(op==='upload'&&path===root+'/a.md')throw Error('disconnect');};
+    await assert.rejects(d.sync());
+    r.fail=null;
+    // 模拟 .sync_pending_data 被损坏或被外部清理
+    r.files.delete(root+'/.sync_pending_data');
+    // 常规同步与 rebuild/force 仍应严格失败关闭
+    await assert.rejects(d.sync());
+    await assert.rejects(d.engine().rebuildSyncState());
+    await assert.rejects(d.engine().forceUpload());
+    await assert.rejects(d.engine().forceDownload());
+    // 显式触发“恢复中断的同步”后应清理损坏 WAL 并通过全量 3-Way 同步恢复上传
+    await d.engine().recoverInterruptedSync();
+    assert.equal(r.files.has(root+'/.sync_pending.json'),false);
+    assert.equal(r.files.has(root+'/.sync_pending_data'),false);
+    assert.equal(text(r.files.get(root+'/a.md')),'local version');
+    await stable(d,r);
+});
+
+test('recoverInterruptedSync resolves diverged remote edit via conflict copy instead of deadlocking',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'base'});await d.sync();
+    d.put('a.md','planned local');
+    r.fail=(op,path)=>{if(op==='upload'&&path===root+'/a.md')throw Error('offline');};
+    await assert.rejects(d.sync(),/offline/);
+    r.fail=null;
+    // 中断期间远端目标文件被外部修改
+    r.files.set(root+'/a.md',bytes('external remote edit'));
+    await assert.rejects(d.sync(),/Recovery stopped/);
+    // 显式恢复后应丢弃冲突 WAL，通过全量扫描与 3-Way 冲突机制保留双方内容
+    await d.engine().recoverInterruptedSync();
+    assert.equal(r.files.has(root+'/.sync_pending.json'),false);
+    assert.equal(r.files.has(root+'/.sync_pending_data'),false);
+    const allContents=new Set([...d.contents.values()].map(buf=>text(buf)));
+    assert.ok(allContents.has('planned local'));
+    assert.ok(allContents.has('external remote edit'));
+});
+
+test('recoverInterruptedSync replays valid WAL normally and never discards WAL on transient download errors',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'A'});
+    r.fail=(op,path)=>{if(op==='upload'&&path===root+'/a.md')throw Error('offline');};
+    await assert.rejects(d.sync());
+    // 暂存数据依然存在，但下载遇到瞬时网络错误：即使在 recoverInterruptedSync 中也不得误删 WAL
+    r.fail=(op,path)=>{if(op==='download'&&path===root+'/.sync_pending_data')throw Error('transient network');};
+    await assert.rejects(d.engine().recoverInterruptedSync(),/transient network/);
+    assert.ok(r.files.has(root+'/.sync_pending.json'));
+    assert.ok(r.files.has(root+'/.sync_pending_data'));
+    // 网络恢复后，合法 WAL 正常重放并清理
+    r.fail=null;
+    await d.engine().recoverInterruptedSync();
+    assert.equal(r.files.has(root+'/.sync_pending.json'),false);
+    assert.equal(r.files.has(root+'/.sync_pending_data'),false);
+    assert.equal(text(r.files.get(root+'/a.md')),'A');
+});
+
+test('deleting an unsynced newly created file clears orphan pending deletion after sync',async()=>{
+    const r=new Remote();const d=device(r,{'keep.md':'keep'});await d.sync();
+    // 新建尚未同步的草稿文件并被观测，在下次同步前立即删除
+    d.put('draft.md','temp');
+    d.tracker.observe(['draft.md']);
+    d.remove('draft.md');
+    assert.ok(d.tracker.pending.has('draft.md'));
+    await d.sync();
+    assert.equal(d.tracker.pending.has('draft.md'),false);
+    assert.equal(d.tracker.pending.size,0);
+    await stable(d,r);
+});
+
+test('all locale dictionaries maintain identical key sets',()=>{
+    const enKeys=Object.keys(enLocale).sort();
+    assert.deepEqual(Object.keys(zhCnLocale).sort(),enKeys);
+    assert.deepEqual(Object.keys(esLocale).sort(),enKeys);
 });

@@ -1,7 +1,7 @@
 import { SynologyClient } from '../api/client';
 import { isHash, record, validPath } from './validation';
 import { t } from '../locales';
-import { hasRemoteFile, readRemoteRecord } from './remote-access';
+import { deleteRemoteAndWait, hasRemoteFile, readRemoteRecord } from './remote-access';
 import { SyncOperationError } from './remote-diagnostics';
 import { diagnoseLockRead } from './lock-diagnostics';
 
@@ -94,7 +94,8 @@ export class ManifestManager {
 
     async releaseLock(_deviceId: string): Promise<void> {
         await this.assertLock();
-        await this.client.deleteFile(this.path('.sync_lock'));
+        // 锁释放会在中断后的 finally 中执行，此处不传 AbortSignal，确保锁被确认删除
+        await deleteRemoteAndWait(this.client, this.path('.sync_lock'));
         this.token = '';
     }
 

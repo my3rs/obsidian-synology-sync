@@ -13,7 +13,7 @@ import { scanRemote } from './remote-scan';
 import { DEFAULT_MAX_FILE_SIZE_MB, normalizeMaxFileSizeMB, validPath } from './validation';
 import { normalizeSyncFolder } from '../api/paths';
 import { withRemoteDiagnostics } from './remote-diagnostics';
-import { hasRemoteFile } from './remote-access';
+import { deleteRemoteAndWait, hasRemoteFile } from './remote-access';
 import { assertActive } from './cancellation';
 
 type Mode = 'sync' | 'upload' | 'download' | 'rebuild';
@@ -51,16 +51,22 @@ export class SyncEngine {
             assertActive(this.signal);
             if (await hasRemoteFile(this.client, `${this.remoteFolder}/.sync_lock`)) {
                 assertActive(this.signal);
-                await this.client.deleteFile(`${this.remoteFolder}/.sync_lock`);
+                await deleteRemoteAndWait(this.client, `${this.remoteFolder}/.sync_lock`, this.signal);
             }
         } finally { this.isSyncing = false; }
+    }
+
+    /** 仅在用户显式确认所有其他设备均已停止后调用：清除遗留锁并执行全量恢复（可清理损坏的 WAL）。 */
+    async recoverInterruptedSync(): Promise<boolean> {
+        await this.recoverLock();
+        return this.run('sync', undefined, true, true);
     }
 
     private excluded(path: string): boolean {
         return path === this.app.vault.configDir || path.startsWith(this.app.vault.configDir + '/');
     }
 
-    private async run(mode: Mode, onlyPath?: string, fullScan = false): Promise<boolean> {
+    private async run(mode: Mode, onlyPath?: string, fullScan = false, discardUnrecoverablePending = false): Promise<boolean> {
         if (this.isSyncing) throw new Error(t('safety.busy'));
         this.isSyncing = true;
         let locked = false;
@@ -75,7 +81,7 @@ export class SyncEngine {
             deviceId = this.state.getDeviceId();
             locked = await this.manager.acquireLock(deviceId);
             if (!locked) throw new Error(t('safety.locked'));
-            await this.transaction.recover(deviceId);
+            await this.transaction.recover(deviceId, discardUnrecoverablePending);
             const manifest = await this.manager.downloadManifest();
             const beforeScan = JSON.stringify(manifest);
             // Verify remote contents rather than trusting an out-of-date manifest or mtime.
@@ -132,8 +138,20 @@ export class SyncEngine {
             assertActive(this.signal);
             await this.state.save();
             for (const path of [...plan.deletionsRemote, ...plan.deletionsLocal, ...plan.snapshotClears]) this.deletions.complete(path);
+            const livePaths = this.app.vault.getFiles().map(file => file.path).filter(path => validPath(path) && !this.excluded(path));
+            if (!onlyPath) {
+                // 清理在本地、快照与远端存活清单中三方均已不存在的孤立待删记录（例如未同步即删除的新建文件）
+                const liveSet = new Set(livePaths);
+                for (const path of [...this.deletions.pending]) {
+                    const remoteEntry = manifest.files[path];
+                    const hasLiveRemote = Boolean(remoteEntry && !remoteEntry.deleted);
+                    if (!liveSet.has(path) && !this.state.getFileState(path) && !hasLiveRemote) {
+                        this.deletions.complete(path);
+                    }
+                }
+            }
             // Use the live vault, not the scan: an edit/delete can occur while requests are in flight.
-            this.deletions.observe(this.app.vault.getFiles().map(file => file.path).filter(path => validPath(path) && !this.excluded(path)));
+            this.deletions.observe(livePaths);
             result = changed || JSON.stringify(manifest) !== beforeScan;
         } catch (error) {
             failed = true;
