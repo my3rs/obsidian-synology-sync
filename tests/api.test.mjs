@@ -199,3 +199,14 @@ test('auth errors are detected across wrapped errors and formatted with actionab
     assert.match(formatApiError(apiErr),/Session expired or access denied.*HTTP 401: API Error Code: 1002/);
     assert.equal(formatApiError(new SynologyApiError(1000,400)),'HTTP 400: API Error Code: 1000');
 });
+
+test('HTTP 200 business auth error codes are recognized while generic error codes are excluded',()=>{
+    for (const code of [105, 106, 107, 119, '119', 1002]) {
+        const err = new SynologyApiError(code, 200);
+        assert.equal(isAuthError(err), true, `expected auth error for code ${code}`);
+        assert.match(formatApiError(err), /Session expired or access denied/);
+    }
+    for (const code of [400, 401, 1000, 1003]) {
+        assert.equal(isAuthError(new SynologyApiError(code, 200)), false, `expected non-auth error for code ${code}`);
+    }
+});

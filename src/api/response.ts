@@ -23,11 +23,21 @@ export function checkResponseError(response: Response): void {
     if (response.status >= 400) throw new Error(`HTTP ${response.status}: ${response.text || `HTTP ${response.status}`}`);
 }
 
-/** 递归检查错误链中是否包含 HTTP 401 未授权错误。 */
+/** Synology DSM WebAPI (105-107, 119) 与 Drive v2 网关 (1002) 会话失效或会话无权限错误码 */
+const AUTH_ERROR_CODES = new Set<number>([105, 106, 107, 119, 1002]);
+
+/** 判断 SynologyApiError 是否代表会话失效或无访问权限（不将通用错误码 400/401 误判为会话失效）。 */
+function isAuthApiError(error: SynologyApiError): boolean {
+    if (error.status === 401) return true;
+    const numericCode = typeof error.code === 'string' ? Number(error.code) : error.code;
+    return typeof numericCode === 'number' && Number.isInteger(numericCode) && AUTH_ERROR_CODES.has(numericCode);
+}
+
+/** 递归检查错误链中是否包含 HTTP 401 或 HTTP 200 业务鉴权错误。 */
 export function isAuthError(error: unknown): boolean {
     let current: unknown = error;
-    for (let depth = 0; depth < 5 && current; depth++) {
-        if (current instanceof SynologyApiError) return current.status === 401;
+    for (let depth = 0; depth < 8 && current; depth++) {
+        if (current instanceof SynologyApiError) return isAuthApiError(current);
         if (current instanceof Error && /\bHTTP\s+401\b/.test(current.message)) return true;
         if (typeof current === 'object' && 'originalError' in current) {
             current = (current as { originalError?: unknown }).originalError;
