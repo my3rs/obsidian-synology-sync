@@ -1,4 +1,4 @@
-import { App, Modal, Setting, setIcon, Notice } from 'obsidian';
+import { App, ButtonComponent, Modal, Setting, setIcon, Notice } from 'obsidian';
 import { SynologyClient } from '../api/client';
 import { formatApiError } from '../api/response';
 import { t } from '../locales';
@@ -23,6 +23,13 @@ export class RemoteFolderModal extends Modal {
     currentPath: string;
     onSelect: (path: string) => void;
     contentContainer!: HTMLElement;
+    private renderSeq = 0; // 递增渲染序号，防止快速切换目录时旧请求覆盖新列表
+    private selectBtn?: ButtonComponent;
+
+    private isSelectablePath(path: string): boolean {
+        // 禁止选择空根路径或虚拟根 /team-folders（必须进入具体的团队文件夹）
+        return Boolean(path && path !== '/team-folders');
+    }
     
     constructor(app: App, client: SynologyClient, onSelect: (path: string) => void) {
         super(app);
@@ -76,23 +83,26 @@ export class RemoteFolderModal extends Modal {
         });
         
         new Setting(footerEl)
-            .addButton(btn => btn
-                .setButtonText(t('browser.selectFolder') || 'Select this folder')
-                .setCta()
-                .onClick(() => {
-                    if (!this.currentPath) {
-                        new Notice(t('browser.selectValid') || 'Please select a valid folder');
-                        return;
-                    }
-                    this.onSelect(this.currentPath);
-                    this.close();
-                })
-            );
+            .addButton(btn => {
+                this.selectBtn = btn;
+                btn
+                    .setButtonText(t('browser.selectFolder') || 'Select this folder')
+                    .setCta()
+                    .onClick(() => {
+                        if (!this.isSelectablePath(this.currentPath)) {
+                            new Notice(t('browser.selectValid') || 'Please select a valid folder');
+                            return;
+                        }
+                        this.onSelect(this.currentPath);
+                        this.close();
+                    });
+            });
 
         void this.renderList();
     }
 
     onClose() {
+        this.renderSeq++;
         this.contentEl.empty();
     }
 
@@ -113,6 +123,8 @@ export class RemoteFolderModal extends Modal {
     }
 
     async renderList() {
+        const seq = ++this.renderSeq;
+        this.selectBtn?.setDisabled(!this.isSelectablePath(this.currentPath));
         this.contentContainer.empty();
         this.contentContainer.createDiv({ text: t('browser.loading') || 'Loading...', cls: 'syno-loading' });
         
@@ -130,6 +142,7 @@ export class RemoteFolderModal extends Modal {
             } else if (this.currentPath === '/team-folders') {
                 // List team folders
                 const res = await this.client.getTeamFolders() as SynoApiResponse;
+                if (seq !== this.renderSeq) return;
                 this.contentContainer.empty();
                 if (res?.success && res.data?.items) {
                     for (const item of res.data.items) {
@@ -139,6 +152,7 @@ export class RemoteFolderModal extends Modal {
             } else {
                 // List standard files
                 const res = await this.client.listFiles(this.currentPath) as SynoApiResponse;
+                if (seq !== this.renderSeq) return;
                 this.contentContainer.empty();
                 if (res?.success && res.data?.items) {
                     // Filter for directories
@@ -157,6 +171,7 @@ export class RemoteFolderModal extends Modal {
                 }
             }
         } catch (e: unknown) {
+            if (seq !== this.renderSeq) return;
             this.contentContainer.empty();
             const errDiv = this.contentContainer.createDiv({ cls: 'syno-error' });
             errDiv.setCssStyles({ color: 'var(--text-error)' });

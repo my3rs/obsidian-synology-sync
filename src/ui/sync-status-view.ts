@@ -1,11 +1,12 @@
 import { ItemView, WorkspaceLeaf, setIcon } from 'obsidian';
 import type SynologySyncPlugin from '../main';
-import { SyncState } from '../sync/state';
+import { LocalFileEntry, SyncState } from '../sync/state';
 import { t } from '../locales';
 import { remoteFilePath, resolveRemoteSyncFolder } from '../api/paths';
 import { formatApiError } from '../api/response';
 import { syncTarget } from '../sync/remote-access';
-import { ManifestManager, SyncManifest } from '../sync/manifest';
+import { ManifestEntry, ManifestManager, SyncManifest } from '../sync/manifest';
+import { calculateSHA256 } from '../sync/utils';
 
 interface RemoteMetadata {
     data?: {
@@ -20,9 +21,38 @@ interface RemoteMetadata {
 
 export const VIEW_TYPE_SYNC_STATUS = 'synology-sync-status-view';
 
+/** 根据实时本地哈希、本地快照与远端清单计算单文件状态（与 SyncEngine 3-Way 语义对齐）。 */
+function resolveFileStatus(
+    configured: boolean,
+    remoteError: string,
+    localHash: string | null,
+    localMtime: number,
+    localEntry: LocalFileEntry | undefined,
+    remoteEntry: ManifestEntry | undefined
+): { text: string; icon: string } {
+    if (!configured) return { text: t('ui.statusView.stateUntracked'), icon: 'help-circle' };
+    if (remoteError) return { text: t('ui.statusView.remoteQueryFailed'), icon: 'alert-triangle' };
+    if (remoteEntry && !remoteEntry.deleted && localHash !== null && localHash === remoteEntry.hash) {
+        return { text: t('ui.statusView.stateSynced'), icon: 'check-circle' };
+    }
+    if (localEntry) {
+        const isLocalModified = localHash !== null ? localHash !== localEntry.localHash : localEntry.localMtime < localMtime;
+        const isRemoteModified = remoteEntry
+            ? (remoteEntry.deleted ? remoteEntry.rev > localEntry.syncedRev : remoteEntry.hash !== localEntry.syncedHash)
+            : false;
+        if (isLocalModified && isRemoteModified) return { text: t('ui.statusView.stateConflict'), icon: 'alert-triangle' };
+        if (isLocalModified) return { text: t('ui.statusView.stateUpload'), icon: 'upload-cloud' };
+        if (isRemoteModified) return { text: t('ui.statusView.stateDownload'), icon: 'download-cloud' };
+        return { text: t('ui.statusView.stateSynced'), icon: 'check-circle' };
+    }
+    if (remoteEntry) return { text: t('ui.statusView.stateConflict'), icon: 'alert-triangle' };
+    return { text: t('ui.statusView.stateUpload'), icon: 'upload-cloud' };
+}
+
 export class SyncStatusView extends ItemView {
     private plugin: SynologySyncPlugin;
     private syncState: SyncState;
+    private renderSeq = 0; // 递增渲染序号，防止快速切换文件时旧异步请求覆写新 DOM
 
     constructor(leaf: WorkspaceLeaf, plugin: SynologySyncPlugin) {
         super(leaf);
@@ -57,13 +87,14 @@ export class SyncStatusView extends ItemView {
     }
 
     async onClose() {
-        // Events are automatically cleaned up by registerEvent
+        this.renderSeq++;
     }
 
     async render() {
+        const seq = ++this.renderSeq;
         const { contentEl } = this;
         contentEl.empty();
-        
+
         contentEl.addClass('synology-sync-status-view');
 
         const activeFile = this.app.workspace.getActiveFile();
@@ -76,76 +107,63 @@ export class SyncStatusView extends ItemView {
 
         const loadingEl = contentEl.createDiv({ text: t('ui.statusView.loading'), cls: 'sync-status-loading' });
 
-        this.syncState = new SyncState(this.app, this.plugin.manifest.dir!, syncTarget(this.plugin.settings.nasUrl, this.plugin.settings.username, this.plugin.settings.syncFolder));
+        const { nasUrl, username, sid, syncFolder } = this.plugin.settings;
+        const configured = Boolean(nasUrl.trim() && username.trim() && sid && syncFolder.trim());
+        this.syncState = new SyncState(this.app, this.plugin.manifest.dir!, syncTarget(nasUrl, username, syncFolder));
         try { await this.syncState.load(); } catch {
+            if (seq !== this.renderSeq) return;
             loadingEl.setText(t('safety.invalidManifest'));
             return;
         }
+        if (seq !== this.renderSeq) return;
         const localEntry = this.syncState.getFileState(activeFile.path);
-        
+
         const localMtime = activeFile.stat.mtime;
         const localSize = activeFile.stat.size;
+        let localHash: string | null = null;
+        try {
+            localHash = await calculateSHA256(await this.app.vault.readBinary(activeFile));
+        } catch {
+            localHash = null;
+        }
+        if (seq !== this.renderSeq) return;
 
         let remoteManifest: SyncManifest | null = null;
         let remoteMetadata: RemoteMetadata | null = null;
         let remoteError = '';
-        try {
-            const client = await this.plugin.getClient();
-            const { syncFolder } = this.plugin.settings;
-            if (syncFolder) {
+        if (configured) {
+            try {
+                const client = await this.plugin.getClient();
                 const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
                 const manager = new ManifestManager(client, remoteFolder);
                 remoteManifest = await manager.downloadManifest();
 
                 const targetPath = remoteFilePath(remoteFolder, activeFile.path);
+                // getMetadata 返回 null 表示远端文件不存在（1003），不应误判为查询异常
                 remoteMetadata = (await client.getMetadata(targetPath)) as RemoteMetadata | null;
-                if (remoteMetadata === null) remoteError = t('ui.statusView.remoteQueryFailed');
+            } catch (e) {
+                remoteError = formatApiError(e);
+                console.error('Failed to fetch remote metadata', e);
             }
-        } catch (e) {
-            remoteError = formatApiError(e);
-            console.error('Failed to fetch remote metadata', e);
         }
-        
+        if (seq !== this.renderSeq) return;
+
         loadingEl.remove();
 
         const dataObj = remoteMetadata?.data;
         const modifiedTime = dataObj?.modified_time ?? dataObj?.mtime;
         const remoteMtime = modifiedTime ? modifiedTime * 1000 : null;
         const remoteSize = dataObj?.size;
-
-        // Determine Status
-        let statusText = t('ui.statusView.stateUntracked');
-        let statusIcon = 'help-circle';
-        if (remoteError) {
-            statusText = t('ui.statusView.remoteQueryFailed');
-            statusIcon = 'alert-triangle';
-        } else if (localEntry) {
-            const isLocalModified = localEntry.localMtime < localMtime;
-            const remoteEntry = remoteManifest?.files[activeFile.path];
-            const isRemoteModified = remoteEntry ? remoteEntry.rev !== localEntry.syncedRev : false;
-            
-            if (isLocalModified && isRemoteModified) {
-                statusText = t('ui.statusView.stateConflict');
-                statusIcon = 'alert-triangle';
-            } else if (isLocalModified) {
-                statusText = t('ui.statusView.stateUpload');
-                statusIcon = 'upload-cloud';
-            } else if (isRemoteModified) {
-                statusText = t('ui.statusView.stateDownload');
-                statusIcon = 'download-cloud';
-            } else {
-                statusText = t('ui.statusView.stateSynced');
-                statusIcon = 'check-circle';
-            }
-        }
+        const remoteEntry = remoteManifest?.files[activeFile.path];
+        const status = resolveFileStatus(configured, remoteError, localHash, localMtime, localEntry, remoteEntry);
 
         const indicatorEl = contentEl.createDiv({ cls: 'sync-status-indicator' });
         indicatorEl.createEl('strong', { text: `${t('ui.statusView.statusLabel')}: ` });
-        
+
         const valEl = indicatorEl.createSpan({ cls: 'sync-status-value' });
         const iconEl = valEl.createSpan({ cls: 'sync-status-icon' });
-        setIcon(iconEl, statusIcon);
-        valEl.createSpan({ text: ` ${statusText}` });
+        setIcon(iconEl, status.icon);
+        valEl.createSpan({ text: ` ${status.text}` });
 
         // Local Info
         contentEl.createDiv({ text: t('ui.statusView.localSection'), cls: 'sync-status-section-header' });
@@ -155,7 +173,9 @@ export class SyncStatusView extends ItemView {
 
         // Remote Info
         contentEl.createDiv({ text: t('ui.statusView.remoteSection'), cls: 'sync-status-section-header' });
-        if (remoteError) {
+        if (!configured) {
+            contentEl.createDiv({ text: t('notice.nasParamsMissing'), cls: 'sync-status-not-found' });
+        } else if (remoteError) {
             contentEl.createDiv({ text: t('ui.statusView.remoteQueryError', { error: remoteError }), cls: 'sync-status-not-found' });
         } else if (dataObj) {
             const remoteInfoEl = contentEl.createEl('ul');

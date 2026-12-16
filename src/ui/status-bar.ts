@@ -9,8 +9,8 @@ export function renderSyncStatus(element: HTMLElement, state: SyncUIState, lastS
             ? t('status.standbyWithTime', { time: new Date(lastSyncTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
             : t('status.standby')],
         pending: ['upload-cloud', count ? t('status.pending', { count: String(count) }) : t('status.checkPending')],
-        'waiting-network': ['wifi-off', t('status.waitingNetwork', { count: String(count) })],
-        'waiting-lock': ['clock', t('status.waitingLock', { count: String(count) })],
+        'waiting-network': ['wifi-off', count ? t('status.waitingNetwork', { count: String(count) }) : t('status.waitingNetworkIdle')],
+        'waiting-lock': ['clock', count ? t('status.waitingLock', { count: String(count) }) : t('status.waitingLockIdle')],
         syncing: ['refresh-cw', t('status.syncing')],
         'force-uploading': ['upload-cloud', t('status.forceUploading')],
         'force-downloading': ['download-cloud', t('status.forceDownloading')],

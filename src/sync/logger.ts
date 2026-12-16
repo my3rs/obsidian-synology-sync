@@ -11,9 +11,16 @@ export class SyncLogger {
     private logPath: string;
     private maxLogs = 1000;
     private buffer: LogEntry[] = []; // 内存中做一点缓存，防止一次同步中频繁读写 IO
+    private writeChain: Promise<void> = Promise.resolve(); // 串行化所有写盘/清空操作，防止并发覆写
 
     constructor(private app: App, pluginDir: string) {
         this.logPath = `${pluginDir}/sync_history.json`.replace(/\/\//g, '/');
+    }
+
+    private enqueue<T>(task: () => Promise<T>): Promise<T> {
+        const next = this.writeChain.then(task, task);
+        this.writeChain = next.then(() => undefined, () => undefined);
+        return next;
     }
 
     async addLog(entry: Omit<LogEntry, 'time'>) {
@@ -25,16 +32,20 @@ export class SyncLogger {
      * 将 buffer 中的日志真正写入本地磁盘
      */
     async flush() {
-        if (this.buffer.length === 0) return;
+        return this.enqueue(async () => {
+            if (this.buffer.length === 0) return;
 
-        let logs = await this.getLogs();
-        // 将新日志加到开头
-        logs = [...this.buffer.reverse(), ...logs];
-        if (logs.length > this.maxLogs) {
-            logs = logs.slice(0, this.maxLogs);
-        }
-        await this.app.vault.adapter.write(this.logPath, JSON.stringify(logs, null, 2));
-        this.buffer = []; // 清空缓存
+            // 仅截取当前批次并拷贝反转，不原地修改 this.buffer，防止写盘失败时顺序颠倒或丢失并发新增日志
+            const count = this.buffer.length;
+            const batch = this.buffer.slice(0, count).reverse();
+            let logs = await this.getLogs();
+            logs = [...batch, ...logs];
+            if (logs.length > this.maxLogs) {
+                logs = logs.slice(0, this.maxLogs);
+            }
+            await this.app.vault.adapter.write(this.logPath, JSON.stringify(logs, null, 2));
+            this.buffer.splice(0, count);
+        });
     }
 
     async getLogs(): Promise<LogEntry[]> {
@@ -57,16 +68,18 @@ export class SyncLogger {
     }
 
     async clearAllLogs() {
-        this.buffer = [];
-        await this.app.vault.adapter.write(this.logPath, JSON.stringify([], null, 2));
+        return this.enqueue(async () => {
+            this.buffer = [];
+            await this.app.vault.adapter.write(this.logPath, JSON.stringify([], null, 2));
+        });
     }
 
     async clearLogsBefore(timestamp: number) {
-        let logs = await this.getLogs();
-        logs = logs.filter(log => log.time >= timestamp);
-        await this.app.vault.adapter.write(this.logPath, JSON.stringify(logs, null, 2));
-        
-        // Also clean up buffer
-        this.buffer = this.buffer.filter(log => log.time >= timestamp);
+        return this.enqueue(async () => {
+            let logs = await this.getLogs();
+            logs = logs.filter(log => log.time >= timestamp);
+            await this.app.vault.adapter.write(this.logPath, JSON.stringify(logs, null, 2));
+            this.buffer = this.buffer.filter(log => log.time >= timestamp);
+        });
     }
 }

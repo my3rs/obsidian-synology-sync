@@ -29,6 +29,7 @@ export class SyncController {
     private noticeTimeout: number | null = null;
     private offline = false;
     private lockRetries = 0;
+    private lastAutoError = ''; // 记录最近一次后台自动同步弹窗错误，避免 30s 轮询反复弹出相同错误
 
     constructor(private plugin: SynologySyncPlugin) {}
 
@@ -42,7 +43,8 @@ export class SyncController {
         if (this.unloaded) return;
         this.ready = true;
         this.observeFiles();
-        void this.runSync(true);
+        // 启动时采用基于 manifest 的快速同步，避免每次启动全盘重下载远端文件（首次空清单会自动全量建库）
+        void this.runSync(false);
     }
 
     /** Browser connectivity is only a hint; manual sync can still try the NAS. */
@@ -80,6 +82,7 @@ export class SyncController {
             this.pending = false;
             this.pendingFull = false;
             this.lockRetries = 0;
+            this.lastAutoError = '';
             if (target !== this.target) {
                 settings.lastSyncTime = undefined;
                 this.resetTarget();
@@ -191,7 +194,8 @@ export class SyncController {
         const batch = new Map([...queue.snapshot()].filter(([path]) => options.acknowledge && (!options.onlyPath || path === options.onlyPath)));
         this.active = controller;
         this.pending = false;
-        this.pendingFull = false;
+        // 单文件传输不得清除全库挂起的全量扫描需求
+        if (!options.onlyPath) this.pendingFull = false;
         this.clearTimer();
         this.hideNotice();
         this.showStatus(state);
@@ -207,6 +211,8 @@ export class SyncController {
             if (controller.signal.aborted) return;
             queue.complete(batch);
             this.lockRetries = 0;
+            this.lastAutoError = '';
+            if (options.onlyPath && (this.pendingCount > 0 || this.pendingFull)) this.pending = true;
             this.showRestingStatus();
             this.notice?.setMessage(this.pendingCount || this.pending
                 ? this.pendingCount ? t('status.pending', { count: String(this.pendingCount) }) : t('status.checkPending')
@@ -224,6 +230,7 @@ export class SyncController {
                     return;
                 }
                 console.error('[SynologySync] Sync error', error);
+                const formattedError = formatApiError(error);
                 if (isAuthError(error)) {
                     // 会话失效或无权限时清空 sid，防止后台定时器持续发起无效请求
                     this.plugin.settings.sid = '';
@@ -233,7 +240,11 @@ export class SyncController {
                 }
                 this.showStatus('error');
                 this.hideNotice();
-                new Notice(t(failureKey, { error: formatApiError(error) }));
+                // 手动同步与鉴权错误始终弹窗；后台轮询连续命中相同持久错误时仅首次提示，避免每 30 秒骚扰
+                if (showNotice || isAuthError(error) || formattedError !== this.lastAutoError) {
+                    if (!showNotice) this.lastAutoError = formattedError;
+                    new Notice(t(failureKey, { error: formattedError }));
+                }
             }
         } finally {
             this.active = null;

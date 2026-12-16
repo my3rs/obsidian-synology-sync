@@ -10,19 +10,26 @@ const bundle = await build({
         export {SyncQueue} from './src/sync/queue';
         export {registerSyncTriggers} from './src/sync/triggers';
         export {renderSyncStatus} from './src/ui/status-bar';
+        export {SyncLogger} from './src/sync/logger';
+        export {SyncStatusView} from './src/ui/sync-status-view';
+        export {RemoteFolderModal} from './src/ui/remote-folder-modal';
+        export {t} from './src/locales';
         export {TFile,TFolder,Notice} from 'obsidian';`, resolveDir: process.cwd() },
     bundle: true, write: false, format: 'esm', platform: 'node',
     plugins: [{ name: 'obsidian-double', setup(b) {
         b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'mock' }));
         b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents: `
-            export class TFile { constructor(path) {this.path=path;this.stat={mtime:1,size:1};} }
+            export class TFile { constructor(path) {this.path=path;this.name=path.split('/').pop();this.stat={mtime:1,size:1};} }
             export class TFolder { constructor(path) {this.path=path;} }
+            export class ItemView { constructor(leaf) {this.leaf=leaf;this.app=leaf.app;this.contentEl=leaf.contentEl;} registerEvent() {} }
+            export class Modal { constructor(app) {this.app=app;this.contentEl=app.modalEl;} close() {this.closed=true;} }
+            export class Setting { constructor(el) {this.el=el;} addButton(fn) {const btn={disabled:false,setButtonText(){return this;},setCta(){return this;},setDisabled(v){this.disabled=v;return this;},onClick(cb){this.cb=cb;return this;}};fn(btn);this.el.buttons?.push(btn);return this;} }
             export class Notice { static messages=[]; constructor(message) {Notice.messages.push(message);} hide() {} setMessage(m) {Notice.messages.push(m);} }
             export const setIcon=(el,value)=>{el.icon=value;};export const setTooltip=(el,value)=>{el.tooltip=value;};
-            export const getLanguage=()=> 'en';export const requestUrl=()=> {throw Error('Unexpected network');};` }));
+            export const getLanguage=()=> globalThis.mockLang ?? 'en';export const requestUrl=()=> {throw Error('Unexpected network');};` }));
     } }]
 });
-const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, SynologyApiError, TFile, TFolder, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { SyncController, SyncQueue, registerSyncTriggers, renderSyncStatus, LocalFS, isSyncWrite, SyncLockedError, SynologyApiError, SyncLogger, SyncStatusView, RemoteFolderModal, t, TFile, TFolder, Notice } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 Error.stackTraceLimit=3;
 const flush=async()=>{for(let i=0;i<25;i++)await Promise.resolve();};
 const bytes=value=>new TextEncoder().encode(value).buffer;
@@ -175,10 +182,12 @@ test('force download does not acknowledge local-only files',async()=>{
 });
 
 test('lock retry retains full verification, backs off, and recovers without notices',async()=>{
-    const d=setup();d.setOperation(async()=>{throw new SyncLockedError();});await d.ready();
+    const d=setup();await d.ready();
+    assert.deepEqual(d.calls,[false]);
+    d.setOperation(async()=>{throw new SyncLockedError();});await d.controller.runSync(true);
     assert.equal(d.delays.at(-1),6000);await d.tick();assert.equal(d.delays.at(-1),12000);
-    assert.deepEqual(d.calls,[true,true]);d.setOperation(async()=>false);await d.tick();
-    assert.deepEqual(d.calls,[true,true,true]);assert.equal(d.states.at(-1),'idle');assert.equal(d.timers.size,0);
+    assert.deepEqual(d.calls,[false,true,true]);d.setOperation(async()=>false);await d.tick();
+    assert.deepEqual(d.calls,[false,true,true,true]);assert.equal(d.states.at(-1),'idle');assert.equal(d.timers.size,0);
     assert.equal(Notice.messages.length,0);d.controller.dispose();
 });
 
@@ -186,7 +195,7 @@ test('resume and full-sync requests during a running check produce one serialize
     const d=setup();await d.ready();let finish;d.setOperation(()=>new Promise(resolve=>{finish=resolve;}));
     const running=d.controller.runSync(false);await flush();d.controller.resume(true);d.controller.resume(true);
     await d.controller.runSync(true);assert.equal(d.calls.length,2);finish(false);await running;
-    assert.equal(d.timers.size,1);d.setOperation(async()=>false);await d.tick();assert.deepEqual(d.calls,[true,false,true]);d.controller.dispose();
+    assert.equal(d.timers.size,1);d.setOperation(async()=>false);await d.tick();assert.deepEqual(d.calls,[false,false,true]);d.controller.dispose();
 });
 
 test('switching targets cannot acknowledge edits for the new target from an old run',async()=>{
@@ -306,5 +315,213 @@ test('empty folder events do not pollute queue while non-empty folder operations
     const queued=[...new SyncQueue(d.app,'["https://nas.test","user","/mydrive/test"]').snapshot().keys()];
     assert.deepEqual(queued.sort(),['dir1/note.md','dir2/note.md']);
     assert.equal(d.controller.pendingCount,2);
+    d.controller.dispose();
+});
+
+test('SyncLogger preserves order on failed flush, keeps concurrent addLog, and serializes clearAllLogs',async()=>{
+    const disk=new Map();
+    let failOnce=true;
+    let releaseWrite;
+    let blockNextWrite=false;
+    const app={vault:{adapter:{
+        exists:async p=>disk.has(p),
+        read:async p=>disk.get(p),
+        write:async(p,v)=>{
+            if(failOnce){failOnce=false;throw new Error('disk busy');}
+            if(blockNextWrite){blockNextWrite=false;await new Promise(r=>{releaseWrite=r;});}
+            disk.set(p,v);
+        }
+    }}};
+    const logger=new SyncLogger(app,'plugin');
+    await logger.addLog({action:'Upload',file:'first.md'});
+    await logger.addLog({action:'Upload',file:'second.md'});
+    // 第一次写盘失败不应原地反转 buffer 顺序
+    await assert.rejects(logger.flush(),/disk busy/);
+    await logger.flush();
+    assert.deepEqual((await logger.getLogs()).map(l=>l.file),['second.md','first.md']);
+
+    // 写盘挂起期间并发 addLog 与 clearAllLogs：addLog 不丢，clearAllLogs 串行在 flush 之后生效
+    await logger.addLog({action:'Upload',file:'third.md'});
+    blockNextWrite=true;
+    const flushing=logger.flush();
+    await flush();
+    await logger.addLog({action:'Upload',file:'fourth.md'});
+    const clearing=logger.clearAllLogs();
+    releaseWrite();
+    await Promise.all([flushing,clearing]);
+    assert.deepEqual(await logger.getLogs(),[]);
+    // 确认 flush 期间未丢弃 fourth.md 的路径（单独测无 clear 场景）
+    await logger.addLog({action:'Upload',file:'fifth.md'});
+    blockNextWrite=true;
+    const flushing2=logger.flush();
+    await flush();
+    await logger.addLog({action:'Upload',file:'sixth.md'});
+    releaseWrite();
+    await flushing2;
+    await logger.flush();
+    assert.deepEqual((await logger.getLogs()).map(l=>l.file),['sixth.md','fifth.md']);
+});
+
+test('SyncController suppresses repeated identical automatic error notices and preserves pendingFull across single-file transfer',async t=>{
+    t.mock.method(console,'error',()=>{});
+    const d=setup();await d.ready();
+    d.setOperation(async()=>{throw new Error('file exceeds 50 MB limit');});
+    await d.controller.runSync(false);
+    const countAfterFirst=Notice.messages.length;
+    assert.equal(countAfterFirst,1);
+    // 连续后台轮询命中相同错误时不再重复弹 Notice
+    await d.controller.runSync(false);
+    await d.controller.runSync(false);
+    assert.equal(Notice.messages.length,countAfterFirst);
+    // 手动触发同步应正常弹出 Notice
+    await d.controller.runSync(false,true);
+    assert.ok(Notice.messages.some(m=>/file exceeds 50 MB limit/.test(m)));
+    const countAfterManual=Notice.messages.length;
+    // 同步恢复成功后，再次遇到相同后台错误应重新提示一次
+    d.setOperation(async()=>false);
+    await d.controller.runSync(false);
+    d.setOperation(async()=>{throw new Error('file exceeds 50 MB limit');});
+    await d.controller.runSync(false);
+    assert.equal(Notice.messages.length,countAfterManual+1);
+
+    // 验证单文件传输不会清除已挂起的 pendingFull
+    d.setOperation(async()=>{throw new Error('temp failure');});
+    await d.controller.runSync(true);
+    d.plugin.getEngine=async()=>({
+        syncFile:async()=>true,
+        runSync:async full=>{d.calls.push(full);return false;}
+    });
+    await d.controller.transferActiveFile('upload');
+    await d.tick();
+    assert.equal(d.calls.at(-1),true);
+    d.controller.dispose();
+});
+
+function mockEl(buttons=[]) {
+    const children=[];
+    const el={
+        text:'',cls:'',children,buttons,removed:false,
+        empty(){children.length=0;},
+        addClass(c){this.cls=c;},
+        setText(v){this.text=v;},
+        setCssStyles(){},
+        remove(){this.removed=true;},
+        querySelector(){return null;},
+        createDiv(opts={}){const child=mockEl(buttons);child.text=opts.text??'';child.cls=opts.cls??'';children.push(child);return child;},
+        createEl(_tag,opts={}){const child=mockEl(buttons);child.text=opts.text??'';child.cls=opts.cls??'';children.push(child);return child;},
+        createSpan(opts={}){const child=mockEl(buttons);child.text=opts.text??'';child.cls=opts.cls??'';children.push(child);return child;},
+        collectTexts(){return [this.text,...children.filter(c=>!c.removed).flatMap(c=>c.collectTexts())].filter(Boolean);}
+    };
+    return el;
+}
+
+test('SyncStatusView handles unconfigured state, 1003 remoteNotFound, and ignores stale concurrent renders',async()=>{
+    const d=setup(false);
+    const contentEl=mockEl();
+    let active=new TFile('a.md');
+    let getClientCalls=0;
+    const app={
+        vault:{
+            readBinary:async()=>bytes('A'),
+            adapter:{exists:async()=>false,read:async()=>'',write:async()=>{}}
+        },
+        workspace:{getActiveFile:()=>active}
+    };
+    const plugin={
+        app,
+        manifest:{dir:'plugin'},
+        settings:{nasUrl:'',username:'',sid:'',syncFolder:''},
+        getClient:async()=>{getClientCalls++;throw new Error('should not call getClient');}
+    };
+    const view=new SyncStatusView({app,contentEl},plugin);
+    await view.render();
+    assert.equal(getClientCalls,0);
+    assert.ok(contentEl.collectTexts().some(txt=>/NAS parameters missing/.test(txt)));
+
+    // 已登录且远端 getMetadata 返回 null（1003 文件不存在）时应展示 remoteNotFound
+    plugin.settings={nasUrl:'https://nas.test',username:'user',sid:'sid',syncFolder:'/mydrive/test'};
+    let resolveSlow;
+    let markSlowStarted;
+    const slowStarted=new Promise(r=>{markSlowStarted=r;});
+    plugin.getClient=async()=>({
+        downloadFile:async()=>{throw new Error('missing');},
+        listFiles:async()=>({success:true,data:{total:0,items:[]}}),
+        getMetadata:async path=>{
+            if(path.endsWith('/slow.md')){
+                markSlowStarted();
+                await new Promise(r=>{resolveSlow=r;});
+            }
+            return null;
+        }
+    });
+    active=new TFile('slow.md');
+    const slowRender=view.render();
+    await slowStarted;
+    active=new TFile('fast.md');
+    await view.render();
+    resolveSlow();
+    await slowRender;
+    const texts=contentEl.collectTexts();
+    assert.ok(texts.includes('fast.md'));
+    assert.ok(!texts.includes('slow.md'));
+    assert.ok(texts.some(txt=>/File not found on remote/.test(txt)));
+    d.controller.dispose();
+});
+
+test('RemoteFolderModal blocks selecting /team-folders virtual root and discards stale async listings',async()=>{
+    const d=setup();
+    const buttons=[];
+    const modalEl=mockEl(buttons);
+    let resolveTeam;
+    const client={
+        getTeamFolders:()=>new Promise(r=>{resolveTeam=r;}),
+        listFiles:async()=>({success:true,data:{items:[{name:'Notes',type:'dir'}]}})
+    };
+    const selected=[];
+    const modal=new RemoteFolderModal({modalEl},client,p=>selected.push(p));
+    modal.onOpen();
+    // 根路径禁用选择
+    assert.equal(buttons[0].disabled,true);
+    // 进入 /team-folders 虚拟根仍禁用选择，强行触发点击提示有效目录而不回调 onSelect
+    modal.currentPath='/team-folders';
+    const teamRender=modal.renderList();
+    assert.equal(buttons[0].disabled,true);
+    buttons[0].cb();
+    assert.deepEqual(selected,[]);
+    // 快速切换到 /mydrive，旧的 /team-folders 响应后返回不得覆盖 /mydrive 列表
+    modal.currentPath='/mydrive';
+    await modal.renderList();
+    assert.equal(buttons[0].disabled,false);
+    resolveTeam({success:true,data:{items:[{name:'StaleTeam'}]}});
+    await teamRender;
+    const texts=modal.contentContainer.collectTexts();
+    assert.ok(texts.includes('Notes'));
+    assert.ok(!texts.includes('StaleTeam'));
+    buttons[0].cb();
+    assert.deepEqual(selected,['/mydrive']);
+    d.controller.dispose();
+});
+
+test('triggers coalesce same-tick visibilitychange + focus, status bar hides 0 pending, and i18n handles prefix fallback and literal $',()=>{
+    const d=setup();
+    const doc={hidden:false};globalThis.document=doc;
+    const listeners=[];const resumed=[];
+    registerSyncTriggers({registerDomEvent:(target,type,fn)=>listeners.push({target,type,fn})},
+        {resume:online=>resumed.push(online),networkOffline:()=>{}});
+    listeners.find(x=>x.type==='visibilitychange').fn();
+    listeners.find(x=>x.type==='focus').fn();
+    assert.deepEqual(resumed,[true]);
+
+    const el={empty(){},setAttribute(k,v){this[k]=v;}};
+    renderSyncStatus(el,'waiting-network',undefined,0);
+    assert.doesNotMatch(el.tooltip,/0 pending/);
+    renderSyncStatus(el,'waiting-lock',undefined,0);
+    assert.doesNotMatch(el.tooltip,/0 pending/);
+
+    // 测试语言前缀回退（zh-CN -> zh）与变量中的 $& / $$ 字面量保留
+    globalThis.mockLang='zh-CN';
+    assert.match(t('safety.localChanged',{path:'price$$&$1.md'}),/price\$\$&\$1\.md/);
+    assert.match(t('status.waitingNetworkIdle'),/等待网络连接/);
+    globalThis.mockLang='en';
     d.controller.dispose();
 });

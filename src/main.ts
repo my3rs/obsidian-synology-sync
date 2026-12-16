@@ -11,7 +11,7 @@ import { resolveRemoteSyncFolder } from './api/paths';
 import { syncTarget } from './sync/remote-access';
 import { registerSyncTriggers } from './sync/triggers';
 import { renderSyncStatus } from './ui/status-bar';
-import { normalizeMaxFileSizeMB } from './sync/validation';
+import { normalizeExternalDeletePolicy, normalizeMaxFileSizeMB, normalizePathCollisionPolicy } from './sync/validation';
 
 
 import type { SyncLogger } from './sync/logger';
@@ -211,13 +211,16 @@ export default class SynologySyncPlugin extends Plugin {
 
 		const client = new SynologyClient(nasUrl, username, password, otpCode);
 		client.debugMode = this.settings.debugMode ?? false;
+		client.signal = signal;
 		(client as unknown as { sid: string }).sid = sid;
 
 		const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
 		const target = syncTarget(nasUrl, username, syncFolder);
 		const state = new SyncState(this.app, this.manifest.dir!, target);
 		const maxFileSizeMB = normalizeMaxFileSizeMB(this.settings.maxFileSizeMB);
-		return new SyncEngine(this.app, client, state, this.logger, remoteFolder, this.controller.deletions, signal, maxFileSizeMB);
+		const externalDeletePolicy = normalizeExternalDeletePolicy(this.settings.externalDeletePolicy);
+		const pathCollisionPolicy = normalizePathCollisionPolicy(this.settings.pathCollisionPolicy);
+		return new SyncEngine(this.app, client, state, this.logger, remoteFolder, this.controller.deletions, signal, maxFileSizeMB, externalDeletePolicy, pathCollisionPolicy);
 	}
 
 	async runEngineSync(fullScan: boolean, showNotice = false) {
@@ -240,6 +243,8 @@ export default class SynologySyncPlugin extends Plugin {
 			(await this.loadData()) as Partial<SynologySyncSettings>,
 		);
 		this.settings.maxFileSizeMB = normalizeMaxFileSizeMB(this.settings.maxFileSizeMB);
+		this.settings.externalDeletePolicy = normalizeExternalDeletePolicy(this.settings.externalDeletePolicy);
+		this.settings.pathCollisionPolicy = normalizePathCollisionPolicy(this.settings.pathCollisionPolicy);
 	}
 
 	async saveSettings() {
