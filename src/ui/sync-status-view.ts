@@ -53,6 +53,8 @@ export class SyncStatusView extends ItemView {
     private plugin: SynologySyncPlugin;
     private syncState: SyncState;
     private renderSeq = 0; // 递增渲染序号，防止快速切换文件时旧异步请求覆写新 DOM
+    private manifestCache: { key: string; fetchedAt: number; manifest: SyncManifest } | null = null;
+    private readonly manifestCacheTtlMs = 5000;
 
     constructor(leaf: WorkspaceLeaf, plugin: SynologySyncPlugin) {
         super(leaf);
@@ -80,6 +82,7 @@ export class SyncStatusView extends ItemView {
         );
         this.registerEvent(
             this.app.workspace.on('synology-sync:sync-completed' as 'file-open', () => {
+                this.manifestCache = null;
                 void this.render();
             })
         );
@@ -135,8 +138,15 @@ export class SyncStatusView extends ItemView {
             try {
                 const client = await this.plugin.getClient();
                 const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
-                const manager = new ManifestManager(client, remoteFolder);
-                remoteManifest = await manager.downloadManifest();
+                const cacheKey = `${nasUrl}|${sid}|${remoteFolder}`;
+                const now = Date.now();
+                if (this.manifestCache && this.manifestCache.key === cacheKey && now - this.manifestCache.fetchedAt < this.manifestCacheTtlMs) {
+                    remoteManifest = this.manifestCache.manifest;
+                } else {
+                    const manager = new ManifestManager(client, remoteFolder);
+                    remoteManifest = await manager.downloadManifest();
+                    this.manifestCache = { key: cacheKey, fetchedAt: now, manifest: remoteManifest };
+                }
 
                 const targetPath = remoteFilePath(remoteFolder, activeFile.path);
                 // getMetadata 返回 null 表示远端文件不存在（1003），不应误判为查询异常
@@ -201,6 +211,7 @@ export class SyncStatusView extends ItemView {
         btnUpload.onclick = async () => {
             if (this.plugin.uploadActiveFile) {
                 await this.plugin.uploadActiveFile();
+                this.manifestCache = null;
                 void this.render();
             }
         };
@@ -209,6 +220,7 @@ export class SyncStatusView extends ItemView {
         btnDownload.onclick = async () => {
             if (this.plugin.downloadActiveFile) {
                 await this.plugin.downloadActiveFile();
+                this.manifestCache = null;
                 void this.render();
             }
         };

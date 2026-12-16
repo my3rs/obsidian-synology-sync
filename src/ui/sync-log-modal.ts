@@ -26,13 +26,12 @@ export class SyncLogModal extends Modal {
 
         const searchEl = topBarEl.createDiv({ cls: 'sync-log-search-bar' });
         
-        searchEl.createSpan({ text: t('ui.logModal.filterAll') });
         const filterSelect = searchEl.createEl('select', { cls: 'dropdown' });
         filterSelect.createEl('option', { value: 'All', text: t('ui.logModal.filterAll') });
         filterSelect.createEl('option', { value: 'Upload', text: t('ui.logModal.filterUpload') });
         filterSelect.createEl('option', { value: 'Download', text: t('ui.logModal.filterDownload') });
-        filterSelect.createEl('option', { value: 'Delete Local', text: t('ui.logModal.filterDelete') + ' Local' });
-        filterSelect.createEl('option', { value: 'Delete Remote', text: t('ui.logModal.filterDelete') + ' Remote' });
+        filterSelect.createEl('option', { value: 'Delete Local', text: t('ui.logModal.filterDeleteLocal') });
+        filterSelect.createEl('option', { value: 'Delete Remote', text: t('ui.logModal.filterDeleteRemote') });
         filterSelect.createEl('option', { value: 'Conflict', text: t('ui.logModal.filterConflict') });
         filterSelect.createEl('option', { value: 'Error', text: t('ui.logModal.filterError') });
         filterSelect.value = this.filterAction;
@@ -54,7 +53,7 @@ export class SyncLogModal extends Modal {
             new ConfirmModal(this.app, t('ui.logModal.confirmClearWeek'), async () => {
                 const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
                 await this.logger.clearLogsBefore(oneWeekAgo);
-                new Notice(t('ui.logModal.clearWeek') + ' OK');
+                new Notice(t('ui.logModal.clearedWeek'));
                 await this.loadLogs();
             }).open();
         };
@@ -64,7 +63,7 @@ export class SyncLogModal extends Modal {
         btnClearAll.onclick = () => {
             new ConfirmModal(this.app, t('ui.logModal.confirmClearAll'), async () => {
                 await this.logger.clearAllLogs();
-                new Notice(t('ui.logModal.clearAll') + ' OK');
+                new Notice(t('ui.logModal.clearedAll'));
                 await this.loadLogs();
             }).open();
         };
@@ -109,7 +108,7 @@ export class SyncLogModal extends Modal {
             const header = item.createDiv();
             header.addClass('sync-log-header');
 
-            const actionEl = header.createSpan({ text: log.action });
+            const actionEl = header.createSpan({ text: this.formatActionLabel(log.action) });
             actionEl.addClass('sync-log-action');
             this.styleActionEl(actionEl, log.action);
 
@@ -123,6 +122,17 @@ export class SyncLogModal extends Modal {
                 const detailsEl = item.createDiv({ text: log.details });
                 detailsEl.addClass('sync-log-details');
             }
+        }
+    }
+
+    private formatActionLabel(action: LogEntry['action']): string {
+        switch (action) {
+            case 'Upload': return t('ui.logModal.filterUpload');
+            case 'Download': return t('ui.logModal.filterDownload');
+            case 'Delete Local': return t('ui.logModal.filterDeleteLocal');
+            case 'Delete Remote': return t('ui.logModal.filterDeleteRemote');
+            case 'Conflict': return t('ui.logModal.filterConflict');
+            case 'Error': return t('ui.logModal.filterError');
         }
     }
 

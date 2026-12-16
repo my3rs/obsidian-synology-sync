@@ -26,14 +26,20 @@ export class ConfirmModal extends Modal {
 
         const btnCancel = buttonsEl.createEl('button', { text: t('ui.cancel') });
         btnCancel.onclick = () => {
-            if (this.onCancel) void this.onCancel();
+            if (this.onCancel) {
+                void Promise.resolve(this.onCancel()).catch(err => {
+                    console.error('[SynologySync] ConfirmModal cancel failed', err);
+                });
+            }
             this.close();
         };
 
         const btnConfirm = buttonsEl.createEl('button', { text: t('ui.confirm') });
         btnConfirm.addClass('mod-warning');
         btnConfirm.onclick = () => {
-            void this.onConfirm();
+            void Promise.resolve(this.onConfirm()).catch(err => {
+                console.error('[SynologySync] ConfirmModal confirm failed', err);
+            });
             this.close();
         };
         btnCancel.focus();
