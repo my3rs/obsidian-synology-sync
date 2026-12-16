@@ -184,3 +184,16 @@ test('SyncState recovered from .bak writes primary first to keep backup intact o
     await recoveredAgain.load();
     assert.deepEqual(recoveredAgain.getFileState(path), snapshot);
 });
+
+test('SyncState canonicalSyncTarget stays compatible when equivalent /ObsidianSync and /mydrive/ObsidianSync targets are used', async () => {
+    const app = stateApp();
+    // 模拟旧版本写入的未补全 /mydrive 前缀的 target
+    const legacyState = new SyncState(app, 'plugin', '["https://nas.test","user","/ObsidianSync"]');
+    legacyState.updateFileState(path, snapshot);
+    await legacyState.save();
+
+    // 升级后使用规范化后的 /mydrive/ObsidianSync target 应无缝加载既有快照
+    const upgradedState = new SyncState(app, 'plugin', '["https://nas.test","user","/mydrive/ObsidianSync"]');
+    await upgradedState.load();
+    assert.deepEqual(upgradedState.getFileState(path), snapshot);
+});

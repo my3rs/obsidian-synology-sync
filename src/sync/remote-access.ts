@@ -1,4 +1,5 @@
 import { SynologyClient } from '../api/client';
+import { normalizeRemoteFolder, parseDsmVolumePath } from '../api/paths';
 import { isAuthError } from '../api/response';
 import { t } from '../locales';
 import { assertActive } from './cancellation';
@@ -6,8 +7,25 @@ import { assertActive } from './cancellation';
 /** 异步删除确认默认退避序列（毫秒），总等待约 4.25 秒 */
 const DEFAULT_DELETE_WAIT_DELAYS: readonly number[] = [150, 300, 600, 1200, 2000];
 
+function normalizeTargetFolder(folder: string): string {
+    const trimmed = folder.trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    return parseDsmVolumePath(trimmed) ? trimmed : normalizeRemoteFolder(trimmed);
+}
+
 export function syncTarget(nasUrl: string, username: string, folder: string): string {
-    return JSON.stringify([nasUrl.replace(/\/+$/, ''), username, folder.replace(/\/+$/, '')]);
+    return JSON.stringify([nasUrl.replace(/\/+$/, ''), username, normalizeTargetFolder(folder)]);
+}
+
+/** 规范化已持久化的 target 字符串，向后兼容旧版未补全 /mydrive 前缀的 sync_data.json。 */
+export function canonicalSyncTarget(target: string): string {
+    try {
+        const parsed: unknown = JSON.parse(target);
+        if (Array.isArray(parsed) && parsed.length === 3 && parsed.every(item => typeof item === 'string')) {
+            return syncTarget(parsed[0] as string, parsed[1] as string, parsed[2] as string);
+        }
+    } catch { /* 保持非三元组 target 原值用于兼容测试标识 */ }
+    return target;
 }
 
 /** 保留底层原始错误引用，确保上层可识别鉴权错误与原始诊断信息。 */
@@ -67,8 +85,11 @@ export async function readRemoteRecord(client: SynologyClient, path: string): Pr
         try {
             if (!await hasRemoteFile(client, path)) return null;
         } catch (listingError) {
+            const downloadMsg = error instanceof Error ? error.message : String(error);
+            const listMsg = listingError instanceof Error ? listingError.message : String(listingError);
+            const combined = downloadMsg && downloadMsg !== listMsg ? `${downloadMsg}; ${listMsg}` : listMsg;
             throw wrapWithOriginalError(
-                t('safety.recordReadFailed', { path, error: listingError instanceof Error ? listingError.message : String(listingError) }),
+                t('safety.recordReadFailed', { path, error: combined }),
                 listingError
             );
         }

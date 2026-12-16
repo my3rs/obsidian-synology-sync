@@ -60,13 +60,6 @@ export class SyncLogger {
         return [];
     }
 
-    async getLogContentBuffer(): Promise<ArrayBuffer | null> {
-        if (await this.app.vault.adapter.exists(this.logPath)) {
-            return await this.app.vault.adapter.readBinary(this.logPath);
-        }
-        return null;
-    }
-
     async clearAllLogs() {
         return this.enqueue(async () => {
             this.buffer = [];

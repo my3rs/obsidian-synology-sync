@@ -37,6 +37,18 @@ export function validateManifest(value: unknown): asserts value is SyncManifest 
     }
 }
 
+/** 从 .sync_lock/owner.json 中提取锁令牌，兼容新版 JSON 元数据与旧版纯文本令牌。 */
+function parseLockOwnerToken(rawText: string): string {
+    const trimmed = rawText.trim();
+    if (trimmed.startsWith('{')) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (record(parsed) && typeof parsed.token === 'string') return parsed.token;
+        } catch { /* 非 JSON 纯文本令牌直接回退原字符串 */ }
+    }
+    return rawText;
+}
+
 /** Exclusive, non-expiring directory. Never reclaim a lock from a possibly suspended writer. */
 export class ManifestManager {
     private token = '';
@@ -74,7 +86,7 @@ export class ManifestManager {
             }
             if (items.length === 1 && items[0]?.name === 'owner.json') {
                 const ownerBytes = await readRemoteRecord(this.client, this.path('.sync_lock/owner.json'));
-                if (ownerBytes !== null && new TextDecoder().decode(ownerBytes) === candidateToken) {
+                if (ownerBytes !== null && parseLockOwnerToken(new TextDecoder().decode(ownerBytes)) === candidateToken) {
                     await deleteRemoteAndWait(this.client, lockDir);
                 }
             }
@@ -83,7 +95,7 @@ export class ManifestManager {
         }
     }
 
-    async acquireLock(_deviceId: string): Promise<boolean> {
+    async acquireLock(deviceId: string): Promise<boolean> {
         assertActive(this.signal);
         await this.client.ensureRemoteFolder(this.remoteFolder);
         const created = await this.createExclusiveLockDir();
@@ -92,7 +104,9 @@ export class ManifestManager {
         this.token = candidateToken;
         try {
             assertActive(this.signal);
-            await this.client.uploadFile(this.path('.sync_lock/owner.json'), new TextEncoder().encode(this.token).buffer);
+            // 写入包含设备标识与加锁时间的 JSON，便于排障且向下兼容纯文本令牌校验
+            const payload = JSON.stringify({ token: this.token, deviceId, acquiredAt: Date.now() });
+            await this.client.uploadFile(this.path('.sync_lock/owner.json'), new TextEncoder().encode(payload).buffer);
             await this.assertLock();
         } catch (error) {
             this.token = '';
@@ -104,7 +118,7 @@ export class ManifestManager {
 
     async assertLock(): Promise<void> {
         if (!this.token) throw new Error(t('safety.locked'));
-        const owner = new TextDecoder().decode(await this.readLockOwner());
+        const owner = parseLockOwnerToken(new TextDecoder().decode(await this.readLockOwner()));
         if (owner !== this.token) throw new Error(t('safety.locked'));
     }
 

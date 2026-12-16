@@ -1061,3 +1061,18 @@ test('active user cancellation does not pollute persistent Error sync logs',asyn
     await assert.rejects(d.engine(ctrl.signal).runSync(false),/Sync stopped/);
     assert.equal(d.logs.filter(l=>l.action==='Error').length,0);
 });
+
+test('lock owner.json stores deviceId and acquiredAt metadata while path validation rejects control chars',async()=>{
+    const r=new Remote();
+    const m=new ManifestManager(r,root);
+    await m.acquireLock('device-xyz');
+    const ownerPayload=JSON.parse(text(r.files.get(root+'/.sync_lock/owner.json')));
+    assert.equal(ownerPayload.deviceId,'device-xyz');
+    assert.equal(typeof ownerPayload.token,'string');
+    assert.equal(typeof ownerPayload.acquiredAt,'number');
+    await m.assertLock();
+    await m.releaseLock('device-xyz');
+
+    assert.throws(()=>remoteFilePath('/mydrive/notes','bad\x00name.md'),/invalid response/i);
+    assert.throws(()=>remoteFilePath('/mydrive/notes','../escape.md'),/invalid response/i);
+});

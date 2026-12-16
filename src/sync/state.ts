@@ -1,5 +1,6 @@
 import { App } from 'obsidian';
 import { t } from '../locales';
+import { canonicalSyncTarget } from './remote-access';
 import { isHash, record, validPath } from './validation';
 
 export interface LocalFileEntry {
@@ -54,7 +55,7 @@ export class SyncState {
         // Legacy and foreign target snapshots cannot authorize a deletion.
         if (parsed.schemaVersion === 1 || parsed.schemaVersion === undefined) return null;
         if (parsed.schemaVersion !== 2) throw new Error(t('safety.invalidManifest'));
-        if (parsed.target !== this.target) return null;
+        if (typeof parsed.target !== 'string' || canonicalSyncTarget(parsed.target) !== canonicalSyncTarget(this.target)) return null;
         if (!record(parsed.files) || typeof parsed.deviceId !== 'string') throw new Error(t('safety.invalidManifest'));
         for (const [path, value] of Object.entries(parsed.files)) {
             if (!validPath(path) || !record(value) || !isHash(value.localHash) || !isHash(value.syncedHash)
