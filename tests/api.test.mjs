@@ -247,3 +247,19 @@ test('SynologyClient enforces requestTimeoutMs and aborts immediately on AbortSi
     await assert.rejects(c3.createFolder('/mydrive/timeout','stop'),/timed out/);
     assert.equal(attempts,0);
 });
+
+test('readAllPages enforces maximum page cap and SynologyClient exposes setSid and localized login errors',async()=>{
+    let pageIdx=0;
+    globalThis.mockRequest=async()=>response({success:true,data:{has_more:true,items:[{name:`f-${++pageIdx}`}]}});
+    await assert.rejects(client().listFiles('/mydrive/infinite'),/invalid response/i);
+    assert.equal(pageIdx,500);
+
+    // 验证 setSid 正确注入会话且登录参数缺失返回本地化英文提示（而非硬编码中文）
+    const c=new SynologyClient('https://nas.test','user','');
+    await assert.rejects(c.login(),/NAS URL, username, and password/);
+    let capturedCookie='';
+    globalThis.mockRequest=async req=>{capturedCookie=req.headers.Cookie??'';return response({success:true,data:{items:[]}});};
+    c.setSid('explicit-sid');
+    await c.getTeamFolders();
+    assert.equal(capturedCookie,'id=explicit-sid;');
+});

@@ -176,15 +176,25 @@ export class SynologySyncSettingTab extends PluginSettingTab {
 									.onClick(async () => {
 										const { nasUrl, username, password, otpCode, sid: previousSid } = this.plugin.settings;
 										const client = new SynologyClient(nasUrl, username, password, otpCode);
+										client.debugMode = this.plugin.settings.debugMode ?? false;
 										
 										try {
 											btn.setDisabled(true);
-											// 重新登录前尽力登出旧会话，避免 NAS 侧残留失效 session
-											if (previousSid) await client.logout(previousSid);
+											// 重新登录前尽力登出旧会话并清空本地失效 sid，防止后续失败或改表后残留无效会话
+											if (previousSid) {
+												await client.logout(previousSid);
+												if (this.plugin.settings.sid === previousSid) {
+													this.plugin.settings.sid = '';
+													await this.plugin.saveSettings();
+												}
+											}
 											const sid = await client.login();
-											// Discard a login response if the user edited its connection while awaiting the NAS.
+											// 若等待 NAS 登录响应期间用户修改了连接表单，主动登出刚创建的新会话防止泄露
 											const current = this.plugin.settings;
-											if (current.nasUrl !== nasUrl || current.username !== username || current.password !== password || current.otpCode !== otpCode) return;
+											if (current.nasUrl !== nasUrl || current.username !== username || current.password !== password || current.otpCode !== otpCode) {
+												await client.logout(sid);
+												return;
+											}
 											this.plugin.settings.sid = sid;
 											this.plugin.settings.otpCode = ''; // 登录成功后清空一次性验证码
 											await this.plugin.saveSettings();

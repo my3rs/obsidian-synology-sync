@@ -1,4 +1,5 @@
 import { t } from '../locales';
+import { validPath } from '../sync/validation';
 
 const DRIVE_ROOT = /^\/?(?:mydrive|team-folders|views|volumes)(?:\/|$)/;
 const DSM_VOLUME = /^\/?(?:volume\d+|volumeUSB\d+|volumeSATA\d+)\/([^/]+)(\/.*)?$/;
@@ -41,6 +42,7 @@ export function normalizeRemoteFolder(value: string): string {
 
 export function remoteFilePath(folder: string, relative: string): string {
     const path = normalizeSyncFolder(folder);
+    if (!validPath(relative)) throw new Error(t('safety.invalidResponse'));
     return `${path}/${relative}`;
 }
 
@@ -82,9 +84,9 @@ export function resolveDsmTeamFolder(folder: string, teamFolders: readonly { nam
     return normalizeSyncFolder(`/team-folders/${name}${dsm.rest}`);
 }
 
-/** Resolve a DSM path once. Other paths keep normalizeRemoteFolder behavior and do not list team folders. */
+/** Resolve a DSM path once. Other paths validate and normalize synchronously without listing team folders. */
 export async function resolveRemoteSyncFolder(folder: string, client: { getTeamFolders(): Promise<unknown> }): Promise<string> {
-    if (!parseDsmVolumePath(folder)) return normalizeRemoteFolder(folder);
+    if (!parseDsmVolumePath(folder)) return normalizeSyncFolder(folder);
     // 请求团队资料夹列表前先校验路径合法性，避免对恶意/非法路径发起无效网络请求
     assertValidSyncPath(normalizeRemoteFolder(folder));
     return resolveDsmTeamFolder(folder, teamFolderItems(await client.getTeamFolders()));

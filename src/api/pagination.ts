@@ -22,6 +22,9 @@ export function pageRequest(
     };
 }
 
+/** 单目录分页最大页数上限（500 * 200 = 100,000 条），防止异常服务端无限 has_more 死循环 */
+const MAX_PAGINATION_PAGES = 500;
+
 /** Drive v2 documents total, not has_more. Reject inconsistent pages before syncing. */
 export async function readAllPages(
     fetchPage: (offset: number, limit: number) => Promise<unknown>,
@@ -31,7 +34,8 @@ export async function readAllPages(
     const seen = new Set<unknown>();
     let expectedTotal: number | undefined;
     let usesTotal: boolean | undefined;
-    for (;;) {
+    for (let pageCount = 0; ; pageCount++) {
+        if (pageCount >= MAX_PAGINATION_PAGES) throw new Error(t('safety.invalidResponse'));
         const page = await fetchPage(items.length, 200) as ListResponse | null;
         const data = page?.data;
         if (page?.success !== true || !data || !Array.isArray(data.items)) throw new Error(t('safety.invalidResponse'));

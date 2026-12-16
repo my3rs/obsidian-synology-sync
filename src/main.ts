@@ -195,7 +195,7 @@ export default class SynologySyncPlugin extends Plugin {
 		const { SynologyClient } = await import('./api/client');
 		const client = new SynologyClient(nasUrl, username, password, otpCode);
 		client.debugMode = this.settings.debugMode ?? false;
-		if (sid) (client as unknown as { sid: string }).sid = sid;
+		if (sid) client.setSid(sid);
 		return client;
 	}
 
@@ -212,7 +212,7 @@ export default class SynologySyncPlugin extends Plugin {
 		const client = new SynologyClient(nasUrl, username, password, otpCode);
 		client.debugMode = this.settings.debugMode ?? false;
 		client.signal = signal;
-		(client as unknown as { sid: string }).sid = sid;
+		client.setSid(sid);
 
 		const remoteFolder = await resolveRemoteSyncFolder(syncFolder, client);
 		const target = syncTarget(nasUrl, username, syncFolder);

@@ -49,6 +49,11 @@ export class SynologyClient {
 		this._debugMode = value;
 	}
 
+	/** 显式设置已授权的会话 SID，替代外部类型强转写入私有属性 */
+	setSid(sid: string): void {
+		this.sid = sid;
+	}
+
 	private debugLog(...args: unknown[]) {
 		if (this._debugMode) {
 			console.debug('[SynologySync:DEBUG]', ...args);
@@ -206,7 +211,7 @@ export class SynologyClient {
 	 */
 	async login(): Promise<string> {
 		if (!this.baseUrl || !this.username || !this.password) {
-			throw new Error("请先填写完整 NAS 地址、用户名和密码");
+			throw new Error(t('api.loginMissingParams'));
 		}
 
 		const endpoint = '/api/SynologyDrive/default/v2/login';
@@ -222,17 +227,16 @@ export class SynologyClient {
 
 		try {
 			const res = await this.request(endpoint, payload, 'POST', 'application/json');
-			const result = res.json as { success?: boolean; data?: { sid?: string }; error?: { code?: string | number } };
+			const result = res.json as { success?: boolean; data?: { sid?: string } };
 
 			if (result?.success === true && typeof result.data?.sid === 'string' && result.data.sid.length > 0) {
-				this.sid = result.data?.sid;
+				this.sid = result.data.sid;
 				return this.sid;
-			} else {
-				throw new Error(result?.error?.code ? `Error Code: ${result.error.code}` : "登录失败，请检查账号密码");
 			}
+			throw new Error(t('api.loginFailed'));
 		} catch (error: unknown) {
 			const errorMsg = error instanceof Error ? error.message : String(error);
-			throw new Error(errorMsg || "请求异常，请检查 NAS 地址是否可达");
+			throw new Error(errorMsg || t('api.requestFailed'));
 		}
 	}
 
@@ -260,14 +264,6 @@ export class SynologyClient {
 		} finally {
 			if (this.sid === targetSid) this.sid = undefined;
 		}
-	}
-
-	/**
-	 * 测试连接 (使用 login 接口验证)
-	 */
-	async testConnection(): Promise<boolean> {
-		const sid = await this.login();
-		return !!sid;
 	}
 
 	/**
