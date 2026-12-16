@@ -1,8 +1,31 @@
 import { requestUrl, RequestUrlParam, RequestUrlResponse } from 'obsidian';
 
 import { t } from '../locales';
-import { ApiResponse, checkResponseError, requireApiSuccess, SynologyApiError } from './response';
+import { ApiResponse, checkResponseError, isAuthError, requireApiSuccess, SynologyApiError } from './response';
 import { pageRequest, readAllPages } from './pagination';
+import { assertActive } from '../sync/cancellation';
+
+/** 默认单次网络请求超时时间（毫秒） */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
+
+/** 修补群晖返回的 64 位整数 ID 并解析 JSON，仅用于文本/JSON 响应。 */
+function parsePatchedJson(text: string): unknown {
+	if (!text || typeof text !== 'string') return null;
+	try {
+		const patchedText = text
+			.replace(/"file_id"\s*:\s*(\d+)/g, '"file_id":"$1"')
+			.replace(/"id"\s*:\s*(\d+)/g, '"id":"$1"')
+			.replace(/"revision_id"\s*:\s*(\d+)/g, '"revision_id":"$1"');
+		return JSON.parse(patchedText);
+	} catch {
+		return null;
+	}
+}
+
+function hasContentDisposition(headers: Record<string, string> | undefined): boolean {
+	if (!headers) return false;
+	return Object.keys(headers).some(name => name.toLowerCase() === 'content-disposition');
+}
 
 export class SynologyClient {
 	private baseUrl: string;
@@ -11,6 +34,8 @@ export class SynologyClient {
 	private otpCode?: string; // 2FA 双重验证码
 	private sid?: string; // Session ID
 	private _debugMode: boolean = false;
+	signal?: AbortSignal;
+	requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS;
 
 	constructor(baseUrl: string, username: string, password?: string, otpCode?: string) {
 		// 确保不以斜杠结尾
@@ -30,47 +55,95 @@ export class SynologyClient {
 		}
 	}
 
+	/** 支持 AbortSignal 立即中断的退避等待。 */
+	private async sleepWithAbort(ms: number): Promise<void> {
+		assertActive(this.signal);
+		await new Promise<void>((resolve, reject) => {
+			const clear = window.clearTimeout ?? clearTimeout;
+			const onAbort = () => {
+				clear(timer);
+				try { assertActive(this.signal); } catch (err) { reject(err instanceof Error ? err : new Error(String(err))); }
+			};
+			const timer = window.setTimeout(() => {
+				this.signal?.removeEventListener('abort', onAbort);
+				resolve();
+			}, ms);
+			this.signal?.addEventListener('abort', onAbort, { once: true });
+		});
+		assertActive(this.signal);
+	}
+
+	/** 单次请求附带超时保护与 AbortSignal 取消支持。 */
+	private async requestWithTimeout(req: RequestUrlParam): Promise<RequestUrlResponse> {
+		assertActive(this.signal);
+		const timeoutMs = this.requestTimeoutMs;
+		const clear = window.clearTimeout ?? clearTimeout;
+		let timer: number | undefined;
+		let onAbort: (() => void) | undefined;
+		const guard = new Promise<never>((_, reject) => {
+			if (timeoutMs > 0) {
+				timer = window.setTimeout(() => {
+					reject(new Error(t('api.requestTimeout', { seconds: String(Math.max(1, Math.ceil(timeoutMs / 1000))) })));
+				}, timeoutMs);
+			}
+			if (this.signal) {
+				onAbort = () => {
+					try { assertActive(this.signal); } catch (err) { reject(err instanceof Error ? err : new Error(String(err))); }
+				};
+				this.signal.addEventListener('abort', onAbort, { once: true });
+			}
+		});
+		try {
+			const res = await Promise.race([requestUrl(req), guard]);
+			assertActive(this.signal);
+			return res;
+		} finally {
+			if (timer !== undefined) clear(timer);
+			if (onAbort && this.signal) this.signal.removeEventListener('abort', onAbort);
+		}
+	}
+
 	/**
-	 * 安全请求包装，修复 64 位整形 js 解析精度丢失问题，内置 1~3 次请求防抖和重试
+	 * 安全请求包装，支持超时、取消信号、64 位整数修补及 1~3 次重试。
+	 * 当 parseJson 为 false 且响应为二进制附件（status < 400 且含 Content-Disposition）时跳过全文解码与正则解析。
 	 */
-	private async safeRequestUrl(req: RequestUrlParam, retries = 3): Promise<{ status: number, text: string, json: unknown, headers: Record<string, string>, arrayBuffer: ArrayBuffer }> {
+	private async safeRequestUrl(
+		req: RequestUrlParam,
+		retries = 3,
+		options: { parseJson?: boolean } = {}
+	): Promise<{ status: number, text: string, json: unknown, headers: Record<string, string>, arrayBuffer: ArrayBuffer }> {
 		let res: RequestUrlResponse | null = null;
 		let lastErr: unknown;
-		
+
 		for (let i = 0; i < retries; i++) {
 			try {
-				res = await requestUrl(req);
+				res = await this.requestWithTimeout(req);
 				// 如果遭遇速率限制或服务端错误 (5xx)，稍作等待后重试
 				if (res.status === 429 || res.status >= 500) {
 					lastErr = new Error(`HTTP ${res.status}: ${res.text}`);
-					await new Promise(r => window.setTimeout(r, 1000 * (i + 1))); 
+					if (i + 1 < retries) await this.sleepWithAbort(1000 * (i + 1));
 					continue;
 				}
 				break; // 常见 200 或者不可恢复的 400 会跳出，由调用方继续处理
 			} catch (e: unknown) {
+				if (this.signal?.aborted) throw e;
 				lastErr = e;
-				await new Promise(r => window.setTimeout(r, 1000 * (i + 1))); 
+				if (i + 1 < retries) await this.sleepWithAbort(1000 * (i + 1));
 			}
 		}
-		
+
 		if (!res || (res.status === 429 || res.status >= 500)) {
 			const errToThrow = lastErr instanceof Error ? lastErr : new Error(String(lastErr) || "Request failed after retries");
 			throw errToThrow;
 		}
-		
-		let parsedJson: unknown = null;
-		if (res.text && typeof res.text === 'string') {
-			try {
-				const patchedText = res.text
-					.replace(/"file_id"\s*:\s*(\d+)/g, '"file_id":"$1"')
-					.replace(/"id"\s*:\s*(\d+)/g, '"id":"$1"')
-					.replace(/"revision_id"\s*:\s*(\d+)/g, '"revision_id":"$1"');
-				parsedJson = JSON.parse(patchedText);
-			} catch { /* ignore */ }
-		}
+
+		// 二进制附件成功下载时不访问 res.text，避免大文件 UTF-8 解码与全文正则扫描
+		const skipTextDecode = options.parseJson === false && res.status < 400 && hasContentDisposition(res.headers);
+		const text = skipTextDecode ? '' : res.text;
+		const parsedJson = skipTextDecode ? null : parsePatchedJson(text);
 		return {
 			status: res.status,
-			text: res.text,
+			text,
 			json: parsedJson,
 			headers: res.headers,
 			arrayBuffer: res.arrayBuffer
@@ -266,11 +339,43 @@ export class SynologyClient {
 	}
 
 	/**
-	 * 递归确保远程目录存在
+	 * 递归确保远程目录存在（兼容 /volumes/ 下子目录的自底向上探测创建）
 	 */
 	async ensureRemoteFolder(path: string): Promise<void> {
 		if (path === '/volumes' || path.startsWith('/volumes/')) {
-			await this.listFiles(path);
+			if (path === '/volumes') {
+				await this.listFiles(path);
+				return;
+			}
+			const missing: string[] = [];
+			let candidate = path;
+			let firstError: unknown;
+			while (candidate.startsWith('/volumes/') && candidate !== '/volumes') {
+				try {
+					await this.listFiles(candidate);
+					break;
+				} catch (error) {
+					if (isAuthError(error)) throw error;
+					if (firstError === undefined) firstError = error;
+					missing.push(candidate);
+					candidate = candidate.slice(0, candidate.lastIndexOf('/'));
+				}
+			}
+			if (candidate === '/volumes' || !candidate) {
+				throw firstError instanceof Error ? firstError : new Error(String(firstError));
+			}
+			for (let i = missing.length - 1; i >= 0; i--) {
+				const dir = missing[i]!;
+				const slash = dir.lastIndexOf('/');
+				try {
+					await this.createFolder(dir, 'stop');
+				} catch (error) {
+					if (isAuthError(error)) throw error;
+					const response = await this.listFiles(dir.slice(0, slash)) as { data: { items: Array<{ name: string; type?: string; isdir?: boolean }> } };
+					const entry = response.data.items.find(item => item.name === dir.slice(slash + 1));
+					if (!entry || !(entry.type === 'dir' || entry.type === 'folder' || entry.isdir === true)) throw error;
+				}
+			}
 			return;
 		}
 		const parts = path.split('/').filter(Boolean);
@@ -283,6 +388,7 @@ export class SynologyClient {
 			try {
 				await this.createFolder(current, 'stop');
 			} catch (error) {
+				if (isAuthError(error)) throw error;
 				// A conflict or lost reply can only be accepted after confirming the directory.
 				const response = await this.listFiles(parent) as { data: { items: Array<{ name: string; type?: string; isdir?: boolean }> } };
 				const entry = response.data.items.find(item => item.name === parts[i]);
@@ -383,7 +489,7 @@ export class SynologyClient {
 		};
 		if (this.sid) req.headers!['Cookie'] = `id=${this.sid};`;
 
-		const res = await this.safeRequestUrl(req);
+		const res = await this.safeRequestUrl(req, 3, { parseJson: false });
 		this.debugLog('downloadFile response', { status: res.status, hasDisposition: !!(res.headers?.['content-disposition']), bodyLen: res.arrayBuffer?.byteLength });
 		// force_download distinguishes an actual JSON file from an API error envelope.
 		const disposition = Object.entries(res.headers).find(([name]) => name.toLowerCase() === 'content-disposition')?.[1];

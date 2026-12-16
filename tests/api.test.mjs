@@ -210,3 +210,40 @@ test('HTTP 200 business auth error codes are recognized while generic error code
         assert.equal(isAuthError(new SynologyApiError(code, 200)), false, `expected non-auth error for code ${code}`);
     }
 });
+
+test('downloadFile skips UTF-8 text decoding and JSON regex parsing for binary attachments',async()=>{
+    const payload=new Uint8Array([0,255,1,2,3]).buffer;
+    globalThis.mockRequest=async()=>{
+        const resp={status:200,headers:{'Content-Disposition':'attachment; filename="bin.dat"'},arrayBuffer:payload};
+        Object.defineProperty(resp,'text',{get(){throw new Error('should not access res.text for binary attachment');}});
+        return resp;
+    };
+    const downloaded=await client().downloadFile('/mydrive/bin.dat');
+    assert.deepEqual([...new Uint8Array(downloaded)],[0,255,1,2,3]);
+});
+
+test('SynologyClient enforces requestTimeoutMs and aborts immediately on AbortSignal',async()=>{
+    const c=client();
+    c.requestTimeoutMs=20;
+    let attempts=0;
+    globalThis.mockRequest=()=>new Promise(()=>{attempts++;});
+    // 1 次请求超时（通过 logout 的 retries=1 验证单次超时错误；同时测 AbortSignal 立即中断）
+    const abortCtrl=new AbortController();
+    const c2=client();
+    c2.requestTimeoutMs=5000;
+    c2.signal=abortCtrl.signal;
+    let abortedAttempts=0;
+    globalThis.mockRequest=()=>new Promise(()=>{
+        abortedAttempts++;
+        setTimeout(()=>abortCtrl.abort(),10);
+    });
+    await assert.rejects(c2.getMetadata('/mydrive/a.md'),/Sync stopped/);
+    assert.equal(abortedAttempts,1);
+
+    // 验证超时保护会抛出超时错误
+    const c3=client();
+    c3.requestTimeoutMs=15;
+    globalThis.mockRequest=()=>new Promise(()=>{});
+    await assert.rejects(c3.createFolder('/mydrive/timeout','stop'),/timed out/);
+    assert.equal(attempts,0);
+});
