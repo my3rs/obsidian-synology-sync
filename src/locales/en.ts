@@ -15,6 +15,7 @@ export default {
 	'safety.deletePending': 'Remote deletion is still in progress for {{path}}. Retry in a moment.',
 	'api.metadataFailed': "Could not query remote file {{path}}: {{error}}",
 	'api.listFailed': "Could not list remote folder {{path}}: {{error}}",
+	'api.requestTimeout': "Request to NAS timed out after {{seconds}} seconds.",
 	'error.unauthorized': "Session expired or access denied. Please re-login in settings and check permissions ({{error}})",
 	'ui.statusView.remoteQueryFailed': "Remote status unavailable",
 	'ui.statusView.remoteQueryError': "Remote query failed: {{error}}",
@@ -41,6 +42,7 @@ export default {
 	'safety.busy': "A sync is already running.",
 	'safety.massDelete': "Bulk deletion blocked. Review deleted files and recover them before retrying.",
 	'safety.largeFile': "Sync stopped: file exceeds the {{limit}} MB limit: {{path}}.",
+	'safety.pathCollision': 'Path collision detected between "{{first}}" and "{{second}}". Rename one of them or switch the collision policy in settings.',
 	'safety.dsmTeamFolder': 'Enable share "{{share}}" in Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
@@ -67,7 +69,9 @@ export default {
 	'status.pending': '{{count}} items pending sync',
 	'status.checkPending': 'Waiting to check for updates',
 	'status.waitingNetwork': 'Waiting for network ({{count}} pending)',
+	'status.waitingNetworkIdle': 'Waiting for network',
 	'status.waitingLock': 'Waiting for another device ({{count}} pending)',
+	'status.waitingLockIdle': 'Waiting for another device',
 	'notice.queueSaveFailed': 'Could not save pending sync changes: {{error}}',
 	'status.syncing': 'NAS: Syncing...',
 	'status.error': 'NAS: Error',
@@ -106,6 +110,16 @@ export default {
 
 	'settings.maxFileSize.name': 'Max file size (MB)',
 	'settings.maxFileSize.desc': 'Maximum size per file allowed during sync (1-1024 MB, default 50 MB). Larger values increase memory usage and may cause crashes on mobile devices.',
+
+	'settings.externalDelete.name': 'External remote deletion policy',
+	'settings.externalDelete.desc': 'How a full scan handles files removed directly on the NAS outside this plugin (for example in File Station).',
+	'settings.externalDelete.preserveLocal': 'Keep local files and re-upload (recommended)',
+	'settings.externalDelete.deleteLocal': 'Move unmodified local files to trash',
+
+	'settings.pathCollision.name': 'Path collision policy',
+	'settings.pathCollision.desc': 'How to handle two simultaneously active paths that collide on case-insensitive disks or between a file and folder (case-only renames are always synced automatically).',
+	'settings.pathCollision.block': 'Stop sync and report colliding paths (recommended)',
+	'settings.pathCollision.rename': 'Auto-rename colliding path and keep syncing',
 
 	'settings.debugMode.name': 'Debug Mode',
 	'settings.debugMode.desc': 'Enable verbose logging of API requests and responses in the developer console. Useful for troubleshooting sync issues.',
@@ -195,8 +209,8 @@ export default {
 	'ui.statusView.remoteFileId': 'File ID',
 	'ui.statusView.remoteRevId': 'Revision ID',
 	'ui.statusView.remoteNotFound': 'File not found on remote.',
-	'ui.statusView.btnUpload': 'Force Upload (Overwrite Remote)',
-	'ui.statusView.btnDownload': 'Force Download (Overwrite Local)',
+	'ui.statusView.btnUpload': 'Force upload (preserve conflicts)',
+	'ui.statusView.btnDownload': 'Force download (preserve conflicts)',
 	'ui.statusView.stateSynced': 'Synced',
 	'ui.statusView.stateUpload': 'Pending Upload',
 	'ui.statusView.stateDownload': 'Pending Download',

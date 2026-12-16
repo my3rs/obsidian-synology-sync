@@ -4,6 +4,7 @@ import { ManifestEntry } from './manifest';
 export interface LocalFileInfo {
     hash: string;
     mtime: number;
+    size?: number;
 }
 
 export interface SyncPlan {
@@ -54,7 +55,7 @@ export function computeSyncPlan(
         const remoteChanged = manifestExists && snapshotExists && manifest.hash !== snapshot.syncedHash;
 
         const localDeleted = !localExists && snapshotExists;
-        const remoteDeleted = snapshotExists && manifest && manifest.deleted === true && manifest.rev > snapshot.syncedRev;
+        const remoteDeleted = snapshotExists && Boolean(manifest?.deleted) && manifest!.rev >= snapshot.syncedRev;
 
         // An absence is not evidence of deletion on a copied, offline or partially loaded vault.
         if (localDeleted && manifestExists && !confirmedDeletions.has(path)) {
@@ -80,9 +81,11 @@ export function computeSyncPlan(
             // Covers first encounters, matching concurrent edits, and metadata-only
             // revisions without downloading or uploading identical bytes again.
             if (!snapshot || snapshot.localMtime !== local.mtime || snapshot.localHash !== local.hash
+                || (local.size !== undefined && snapshot.localSize !== local.size)
                 || snapshot.syncedRev !== manifest.rev || snapshot.syncedHash !== manifest.hash) {
                 plan.snapshotUpdates.set(path, {
                     localMtime: local.mtime,
+                    ...(local.size !== undefined ? { localSize: local.size } : {}),
                     localHash: local.hash,
                     syncedRev: manifest.rev,
                     syncedHash: manifest.hash
@@ -103,19 +106,9 @@ export function computeSyncPlan(
             continue;
         }
 
-        // 3. localExists && !snapshotExists && manifestExists -> First encounter
+        // 3. localExists && !snapshotExists && manifestExists -> First encounter (同哈希分支已在上方提前收敛)
         if (localExists && !snapshotExists && manifestExists) {
-            if (local.hash === manifest.hash) {
-                // Same content, just record snapshot
-                plan.snapshotUpdates.set(path, {
-                    localMtime: local.mtime,
-                    localHash: local.hash,
-                    syncedRev: manifest.rev,
-                    syncedHash: manifest.hash
-                });
-            } else {
-                plan.conflicts.add(path);
-            }
+            plan.conflicts.add(path);
             continue;
         }
 
@@ -131,19 +124,9 @@ export function computeSyncPlan(
             continue;
         }
 
-        // 6. localChanged && remoteChanged -> Conflict or coincidental match
+        // 6. localChanged && remoteChanged -> Conflict (同哈希分支已在上方提前收敛)
         if (localChanged && remoteChanged) {
-            if (local.hash === manifest.hash) {
-                // Coincidental match
-                plan.snapshotUpdates.set(path, {
-                    localMtime: local.mtime,
-                    localHash: local.hash,
-                    syncedRev: manifest.rev,
-                    syncedHash: manifest.hash
-                });
-            } else {
-                plan.conflicts.add(path);
-            }
+            plan.conflicts.add(path);
             continue;
         }
 

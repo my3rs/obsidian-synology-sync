@@ -15,6 +15,7 @@ export default {
 	'safety.deletePending': '远端删除仍在后台处理中（{{path}}），请稍后重试。',
 	'api.metadataFailed': "无法查询远端文件 {{path}}：{{error}}",
 	'api.listFailed': "无法列出远端目录 {{path}}：{{error}}",
+	'api.requestTimeout': "连接群晖请求超时（超过 {{seconds}} 秒）。",
 	'error.unauthorized': "登录会话已过期或无访问权限，请在设置中重新登录并检查权限（{{error}}）",
 	'ui.statusView.remoteQueryFailed': "无法获取远端状态",
 	'ui.statusView.remoteQueryError': "远端查询失败：{{error}}",
@@ -41,6 +42,7 @@ export default {
 	'safety.busy': "已有同步正在运行。",
 	'safety.massDelete': "已阻止批量删除。请检查并恢复被删除的文件后重试。",
 	'safety.largeFile': "同步已停止：文件超过 {{limit}} MB 限制：{{path}}。",
+	'safety.pathCollision': '检测到路径冲突：“{{first}}”与“{{second}}”不能同时存在，请重命名其中一个或在设置中切换冲突处理策略。',
 	'safety.dsmTeamFolder': '请在 Synology Drive Admin Console → Team Folder 中启用共享文件夹“{{share}}”。',
 
 	'plugin.name': 'Synology Sync',
@@ -68,7 +70,9 @@ export default {
 	'status.pending': '有 {{count}} 项待同步',
 	'status.checkPending': '等待检查更新',
 	'status.waitingNetwork': '等待网络（{{count}} 项待同步）',
+	'status.waitingNetworkIdle': '等待网络连接',
 	'status.waitingLock': '等待其他设备（{{count}} 项待同步）',
+	'status.waitingLockIdle': '等待其他设备释放同步锁',
 	'notice.queueSaveFailed': '无法保存待同步记录：{{error}}',
 	'status.syncing': 'NAS: 同步中...',
 	'status.error': 'NAS: 错误',
@@ -108,6 +112,16 @@ export default {
 
 	'settings.maxFileSize.name': '单文件大小上限 (MB)',
 	'settings.maxFileSize.desc': '允许同步的单个文件最大体积（1–1024 MB，默认 50 MB）。调大后会增加内存占用，在移动端可能引发闪退。',
+
+	'settings.externalDelete.name': '远端外部删除处理策略',
+	'settings.externalDelete.desc': '当全量扫描发现群晖上的文件在插件外（如 File Station）被手动删除时，如何处理本地同名文件。',
+	'settings.externalDelete.preserveLocal': '保留本地文件并重新上传 (推荐)',
+	'settings.externalDelete.deleteLocal': '将本地未修改文件移入回收站',
+
+	'settings.pathCollision.name': '同名与大小写路径冲突策略',
+	'settings.pathCollision.desc': '当两端同时存在仅大小写不同的两个存活文件，或文件与目录同名碰撞时的处理方式（正常的大小写重命名始终自动无损同步）。',
+	'settings.pathCollision.block': '停止同步并提示冲突路径 (推荐)',
+	'settings.pathCollision.rename': '自动重命名冲突路径并继续同步',
 
 	'settings.debugMode.name': '调试模式',
 	'settings.debugMode.desc': '开启后将在开发者控制台输出 API 请求和响应的详细日志，用于排查同步问题。',
@@ -197,8 +211,8 @@ export default {
 	'ui.statusView.remoteFileId': '文件 ID',
 	'ui.statusView.remoteRevId': '修订版本',
 	'ui.statusView.remoteNotFound': '远端未找到此文件',
-	'ui.statusView.btnUpload': '强制上传 (覆盖远端)',
-	'ui.statusView.btnDownload': '强制下载 (覆盖本地)',
+	'ui.statusView.btnUpload': '强制上传 (保留冲突副本)',
+	'ui.statusView.btnDownload': '强制下载 (保留冲突副本)',
 	'ui.statusView.stateSynced': '已同步',
 	'ui.statusView.stateUpload': '待上传',
 	'ui.statusView.stateDownload': '待下载',

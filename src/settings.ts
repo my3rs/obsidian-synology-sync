@@ -4,10 +4,16 @@ import SynologySyncPlugin from './main';
 import { SynologyClient } from './api/client';
 import { t } from './locales';
 import {
+	DEFAULT_EXTERNAL_DELETE_POLICY,
 	DEFAULT_MAX_FILE_SIZE_MB,
+	DEFAULT_PATH_COLLISION_POLICY,
+	ExternalDeletePolicy,
 	MAX_MAX_FILE_SIZE_MB,
 	MIN_MAX_FILE_SIZE_MB,
+	normalizeExternalDeletePolicy,
 	normalizeMaxFileSizeMB,
+	normalizePathCollisionPolicy,
+	PathCollisionPolicy,
 } from './sync/validation';
 
 export interface SynologySyncSettings {
@@ -20,6 +26,8 @@ export interface SynologySyncSettings {
 	lastSyncTime?: number;
 	debugMode?: boolean;
 	maxFileSizeMB?: number;
+	externalDeletePolicy?: ExternalDeletePolicy;
+	pathCollisionPolicy?: PathCollisionPolicy;
 }
 
 export const DEFAULT_SETTINGS: SynologySyncSettings = {
@@ -31,6 +39,8 @@ export const DEFAULT_SETTINGS: SynologySyncSettings = {
 	syncFolder: '/ObsidianSync',
 	debugMode: false,
 	maxFileSizeMB: DEFAULT_MAX_FILE_SIZE_MB,
+	externalDeletePolicy: DEFAULT_EXTERNAL_DELETE_POLICY,
+	pathCollisionPolicy: DEFAULT_PATH_COLLISION_POLICY,
 };
 
 // @ts-expect-error TS2515: Obsidian 1.13 uses getSettingDefinitions; installed typings still require display.
@@ -219,6 +229,40 @@ export class SynologySyncSettingTab extends PluginSettingTab {
 									}
 								});
 							});
+						}
+					},
+					{
+						id: "externalDeletePolicy",
+						name: t('settings.externalDelete.name'),
+						description: t('settings.externalDelete.desc'),
+						render: (setting: Setting) => {
+							setting.addDropdown((dropdown) =>
+								dropdown
+									.addOption('preserve-local', t('settings.externalDelete.preserveLocal'))
+									.addOption('delete-local', t('settings.externalDelete.deleteLocal'))
+									.setValue(normalizeExternalDeletePolicy(this.plugin.settings.externalDeletePolicy))
+									.onChange(async (value) => {
+										this.plugin.settings.externalDeletePolicy = normalizeExternalDeletePolicy(value);
+										await this.plugin.saveSettings();
+									})
+							);
+						}
+					},
+					{
+						id: "pathCollisionPolicy",
+						name: t('settings.pathCollision.name'),
+						description: t('settings.pathCollision.desc'),
+						render: (setting: Setting) => {
+							setting.addDropdown((dropdown) =>
+								dropdown
+									.addOption('block', t('settings.pathCollision.block'))
+									.addOption('rename', t('settings.pathCollision.rename'))
+									.setValue(normalizePathCollisionPolicy(this.plugin.settings.pathCollisionPolicy))
+									.onChange(async (value) => {
+										this.plugin.settings.pathCollisionPolicy = normalizePathCollisionPolicy(value);
+										await this.plugin.saveSettings();
+									})
+							);
 						}
 					},
 					{

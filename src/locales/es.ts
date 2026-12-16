@@ -15,6 +15,7 @@ export default {
 	'safety.deletePending': 'La eliminación remota sigue en curso para {{path}}. Vuelve a intentarlo en un momento.',
 	'api.metadataFailed': 'No se pudo consultar el archivo remoto {{path}}: {{error}}',
 	'api.listFailed': 'No se pudo listar la carpeta remota {{path}}: {{error}}',
+	'api.requestTimeout': 'La solicitud al NAS agotó el tiempo de espera tras {{seconds}} segundos.',
 	'error.unauthorized': 'La sesión ha expirado o se denegó el acceso. Vuelve a iniciar sesión en los ajustes y comprueba los permisos ({{error}})',
 	'ui.statusView.remoteQueryFailed': 'Estado remoto no disponible',
 	'ui.statusView.remoteQueryError': 'Error en la consulta remota: {{error}}',
@@ -41,6 +42,7 @@ export default {
 	'safety.busy': 'Ya hay una sincronización en curso.',
 	'safety.massDelete': 'Eliminación masiva bloqueada. Revisa los archivos eliminados y recupéralos antes de reintentar.',
 	'safety.largeFile': 'Sincronización detenida: el archivo supera el límite de {{limit}} MB: {{path}}.',
+	'safety.pathCollision': 'Se detectó una colisión de rutas entre "{{first}}" y "{{second}}". Cambia el nombre de uno de ellos o ajusta la política en los ajustes.',
 	'safety.dsmTeamFolder': 'Habilita el recurso "{{share}}" en Synology Drive Admin Console → Team Folder.',
 
 	'plugin.name': 'Synology Sync',
@@ -66,7 +68,9 @@ export default {
 	'status.pending': '{{count}} elementos pendientes de sincronizar',
 	'status.checkPending': 'Esperando para comprobar actualizaciones',
 	'status.waitingNetwork': 'Esperando conexión ({{count}} pendientes)',
+	'status.waitingNetworkIdle': 'Esperando conexión',
 	'status.waitingLock': 'Esperando a otro dispositivo ({{count}} pendientes)',
+	'status.waitingLockIdle': 'Esperando a otro dispositivo',
 	'notice.queueSaveFailed': 'No se pudieron guardar los cambios pendientes: {{error}}',
 	'status.syncing': 'NAS: Sincronizando...',
 	'status.error': 'NAS: Error',
@@ -105,6 +109,16 @@ export default {
 
 	'settings.maxFileSize.name': 'Tamaño máximo de archivo (MB)',
 	'settings.maxFileSize.desc': 'Tamaño máximo permitido por archivo durante la sincronización (1-1024 MB, predeterminado 50 MB). Valores mayores aumentan el uso de memoria y pueden provocar cierres inesperados en dispositivos móviles.',
+
+	'settings.externalDelete.name': 'Política ante eliminaciones externas en el NAS',
+	'settings.externalDelete.desc': 'Cómo gestiona una sincronización completa los archivos eliminados directamente en el NAS fuera de este complemento.',
+	'settings.externalDelete.preserveLocal': 'Conservar archivos locales y volver a subir (recomendado)',
+	'settings.externalDelete.deleteLocal': 'Mover archivos locales sin cambios a la papelera',
+
+	'settings.pathCollision.name': 'Política de colisión de rutas y mayúsculas',
+	'settings.pathCollision.desc': 'Cómo gestionar dos rutas activas que colisionan por mayúsculas/minúsculas o entre archivo y carpeta (los cambios normales de mayúsculas se sincronizan automáticamente).',
+	'settings.pathCollision.block': 'Detener sincronización e informar rutas en conflicto (recomendado)',
+	'settings.pathCollision.rename': 'Renombrar automáticamente la ruta en conflicto y continuar',
 
 	'settings.debugMode.name': 'Modo depuración',
 	'settings.debugMode.desc': 'Activa registros detallados de las peticiones y respuestas de la API en la consola de desarrollador. Útil para diagnosticar problemas de sincronización.',
@@ -194,8 +208,8 @@ export default {
 	'ui.statusView.remoteFileId': 'ID de archivo',
 	'ui.statusView.remoteRevId': 'ID de revisión',
 	'ui.statusView.remoteNotFound': 'Archivo no encontrado en remoto.',
-	'ui.statusView.btnUpload': 'Forzar subida (sobrescribir remoto)',
-	'ui.statusView.btnDownload': 'Forzar descarga (sobrescribir local)',
+	'ui.statusView.btnUpload': 'Forzar subida (conservar conflictos)',
+	'ui.statusView.btnDownload': 'Forzar descarga (conservar conflictos)',
 	'ui.statusView.stateSynced': 'Sincronizado',
 	'ui.statusView.stateUpload': 'Subida pendiente',
 	'ui.statusView.stateDownload': 'Descarga pendiente',
