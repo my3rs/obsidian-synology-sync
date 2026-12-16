@@ -766,3 +766,298 @@ test('all locale dictionaries maintain identical key sets',()=>{
     assert.deepEqual(Object.keys(zhCnLocale).sort(),enKeys);
     assert.deepEqual(Object.keys(esLocale).sort(),enKeys);
 });
+
+test('in-flight commit avoids re-downloading pending payload and duplicate target reads',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'v1'});
+    const downloads=[];
+    const origDownload=r.downloadFile.bind(r);
+    r.downloadFile=async path=>{downloads.push(path);return origDownload(path);};
+
+    // 新建文件上传：不应对数据文件或 .sync_pending_data 发起任何 downloadFile
+    await d.sync();
+    assert.equal(downloads.filter(p=>p.endsWith('/a.md')).length,0);
+    assert.equal(downloads.filter(p=>p.endsWith('/.sync_pending_data')).length,0);
+
+    // 修改已存在文件（快速同步）：仅预检下载旧目标文件 1 次，且不回拉 .sync_pending_data
+    downloads.length=0;
+    d.put('a.md','v2');
+    await d.engine().runSync(false);
+    assert.equal(downloads.filter(p=>p.endsWith('/a.md')).length,1);
+    assert.equal(downloads.filter(p=>p.endsWith('/.sync_pending_data')).length,0);
+    assert.equal(text(r.files.get(root+'/a.md')),'v2');
+});
+
+test('scanRemote enforces maxFileSizeMB before downloading when size metadata is present and after downloading otherwise',async()=>{
+    const r=new Remote();
+    const hugePath=root+'/huge.bin';
+    r.files.set(hugePath,bytes('small-placeholder'));
+    let downloadedHuge=false;
+    const origDownload=r.downloadFile.bind(r);
+    const origList=r.listFiles.bind(r);
+    r.downloadFile=async path=>{if(path===hugePath)downloadedHuge=true;return origDownload(path);};
+    // 场景 1：listFiles 返回超过 1 MB 的 size，应在调用 downloadFile 之前直接拦截
+    r.listFiles=async path=>{
+        const res=await origList(path);
+        for(const item of res.data.items){if(item.name==='huge.bin')item.size=2*1024*1024;}
+        return res;
+    };
+    const d=device(r);
+    const limitEngine=new SyncEngine(d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,1);
+    await assert.rejects(limitEngine.runSync(true),/1 MB.*huge\.bin/);
+    assert.equal(downloadedHuge,false);
+
+    // 场景 2：listFiles 未返回 size，但实际下载字节超限，应在下载后兜底拦截
+    r.listFiles=origList;
+    r.files.set(hugePath,new ArrayBuffer(1024*1024+16));
+    await assert.rejects(limitEngine.runSync(true),/1 MB.*huge\.bin/);
+    assert.equal(downloadedHuge,true);
+});
+
+test('external remote deletion preserves local files by default and eliminates quick/force deadlocks',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'A','b.md':'B'});
+    await d.sync();
+    // 模拟用户在 NAS File Station 外部直接删除了 a.md 与 b.md（manifest 仍无墓碑）
+    r.files.delete(root+'/a.md');
+    r.files.delete(root+'/b.md');
+    // 快速同步下编辑 a.md 不应因 remoteUnchanged 下载不存在文件而死锁
+    d.put('a.md','A-edited');
+    await d.engine().runSync(false);
+    assert.equal(text(r.files.get(root+'/a.md')),'A-edited');
+
+    // 默认 preserve-local 策略下全量同步：本地未改动的 b.md 不被删除，而是自动重传恢复到 NAS
+    await d.sync();
+    assert.equal(d.read('b.md'),'B');
+    assert.equal(text(r.files.get(root+'/b.md')),'B');
+
+    // 再次外部删除 b.md 后执行 forceDownload / forceUpload / rebuild 均不死锁
+    r.files.delete(root+'/b.md');
+    await d.engine().forceDownload();
+    assert.equal(d.read('b.md'),'B');
+    assert.equal(r.manifest().files['b.md'].deleted,true);
+    await d.engine().forceUpload();
+    assert.equal(text(r.files.get(root+'/b.md')),'B');
+    await stable(d,r);
+});
+
+test('external remote deletion moves unmodified local files to trash when delete-local policy is selected',async()=>{
+    const r=new Remote();const d=device(r,{'unmodified.md':'keep','edited.md':'base'});
+    await d.sync();
+    // 模拟 NAS 外部同时删除两个文件，而本地仅修改了 edited.md
+    r.files.delete(root+'/unmodified.md');
+    r.files.delete(root+'/edited.md');
+    d.put('edited.md','new local edit');
+
+    const deletePolicyEngine=new SyncEngine(
+        d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,50,'delete-local'
+    );
+    await deletePolicyEngine.runSync(true);
+    // 本地未改动文件随外部删除移入回收站，本地有新编辑的文件保留并重新上传
+    assert.equal(d.contents.has('unmodified.md'),false);
+    assert.equal(r.manifest().files['unmodified.md'].deleted,true);
+    assert.equal(d.read('edited.md'),'new local edit');
+    assert.equal(text(r.files.get(root+'/edited.md')),'new local edit');
+});
+
+test('withRemoteDiagnostics caches ensured folders across uploads and invalidates cache on delete',async()=>{
+    const r=new Remote();
+    let createCalls=0;
+    const origCreate=r.createFolder.bind(r);
+    r.createFolder=async(path,action)=>{createCalls++;return origCreate(path,action);};
+    const diag=withRemoteDiagnostics(r);
+    await diag.uploadFile(root+'/sub/a.md',bytes('A'));
+    const callsAfterFirst=createCalls;
+    await diag.uploadFile(root+'/sub/b.md',bytes('B'));
+    await diag.uploadFile(root+'/sub/c.md',bytes('C'));
+    // 同目录后续上传命中缓存，不再重复探测祖先目录
+    assert.equal(createCalls,callsAfterFirst);
+    // 删除目录后缓存应失效，再次上传能自动重建该目录
+    await diag.deleteFile(root+'/sub');
+    await diag.uploadFile(root+'/sub/d.md',bytes('D'));
+    assert.ok(createCalls>callsAfterFirst);
+    assert.equal(text(r.files.get(root+'/sub/d.md')),'D');
+});
+
+test('ensureSyncFolder supports creating nested subfolders under /volumes/ without touching virtual roots',async()=>{
+    const r=new Remote();
+    r.folders.add('/volumes/vol1/share/notes');
+    const origList=r.listFiles.bind(r);
+    r.listFiles=async path=>{
+        if(!r.folders.has(path)) throw Error('API Error Code: 1003');
+        return origList(path);
+    };
+    const created=[];
+    const origCreate=r.createFolder.bind(r);
+    r.createFolder=async(path,action)=>{created.push([path,action]);return origCreate(path,action);};
+    const diag=withRemoteDiagnostics(r);
+    await diag.ensureRemoteFolder('/volumes/vol1/share/notes/sub/deep');
+    assert.deepEqual(created,[
+        ['/volumes/vol1/share/notes/sub','stop'],
+        ['/volumes/vol1/share/notes/sub/deep','stop']
+    ]);
+    assert.equal(r.folders.has('/volumes/vol1/share/notes/sub/deep'),true);
+});
+
+test('case-only rename deletes old local path before downloading new case on case-insensitive disks',async()=>{
+    const r=new Remote();
+    const a=device(r,{'note.md':'v1'});
+    await a.sync();
+
+    // 构造大小写不敏感的本地文件系统替身（按 path.toLowerCase() 寻址，模拟 macOS / Windows 磁盘）
+    const byLower=new Map();
+    const storage=new Map();
+    let tick=0;
+    const putCI=(p,v)=>{
+        const buf=typeof v==='string'?bytes(v):v;
+        byLower.set(p.toLowerCase(),{file:new TFile(p,buf.byteLength,++tick),buf});
+    };
+    const appCI={
+        vault:{
+            configDir:'.obsidian',
+            getFiles:()=>[...byLower.values()].map(x=>x.file),
+            getAbstractFileByPath:p=>byLower.get(p.toLowerCase())?.file??null,
+            readBinary:async file=>byLower.get(file.path.toLowerCase()).buf.slice(0),
+            process:async(file,fn)=>{const cur=byLower.get(file.path.toLowerCase());const next=fn(text(cur.buf));putCI(file.path,next);return next;},
+            modifyBinary:async(file,b)=>putCI(file.path,b),
+            createBinary:async(p,b)=>putCI(p,b),
+            createFolder:async()=>{}
+        },
+        fileManager:{trashFile:async file=>{byLower.delete(file.path.toLowerCase());}},
+        adapter:undefined
+    };
+    appCI.vault.adapter={exists:async p=>storage.has(p),read:async p=>storage.get(p),write:async(p,v)=>storage.set(p,v)};
+    const stateCI=new SyncState(appCI,'plugin','target');
+    const trackerCI=new DeletionTracker();
+    const runCI=()=>new SyncEngine(appCI,r,stateCI,{addLog:async()=>{},flush:async()=>{}},root,trackerCI).runSync(true);
+
+    // 初始同步拉下 note.md
+    await runCI();
+    assert.equal(byLower.get('note.md')?.file.path,'note.md');
+
+    // 设备 A 在远端将 note.md 重命名为 Note.md 并更新内容
+    a.remove('note.md');
+    a.put('Note.md','v2-renamed');
+    await a.sync();
+
+    // 大小写不敏感设备同步后，必须保留新的 Note.md，绝不能被后续 trashFile('note.md') 误删
+    await runCI();
+    assert.equal(byLower.size,1);
+    assert.equal(byLower.get('note.md')?.file.path,'Note.md');
+    assert.equal(text(byLower.get('note.md')?.buf),'v2-renamed');
+});
+
+test('live case and file/folder collisions block by default and auto-rename cleanly when configured',async()=>{
+    // 场景 1：双存活大小写碰撞（本地 note.md 与远端 Note.md 同时存在且均未删除）
+    const r=new Remote();
+    await seed(r,'Note.md','remote upper');
+    const d=device(r,{'note.md':'local lower'});
+
+    // 默认 block 策略应拒绝并指明两个碰撞路径
+    await assert.rejects(d.sync(),/Path collision detected.*Note\.md.*note\.md|Path collision detected.*note\.md.*Note\.md/);
+    assert.equal(d.read('note.md'),'local lower');
+    assert.equal(text(r.files.get(root+'/Note.md')),'remote upper');
+
+    // 切换为 rename 策略后应自动改名碰撞方，保留双方内容并收敛
+    const renameEngine=()=>new SyncEngine(
+        d.app,r,d.state,{addLog:async()=>{},flush:async()=>{}},root,d.tracker,undefined,50,'preserve-local','rename'
+    );
+    await renameEngine().runSync(true);
+    assert.equal(d.read('Note.md'),'remote upper');
+    const collisionPath=[...d.contents.keys()].find(p=>p.includes('(Collision '));
+    assert.ok(collisionPath);
+    assert.equal(d.read(collisionPath),'local lower');
+    assert.equal(text(r.files.get(root+'/'+collisionPath)),'local lower');
+    await stable(d,r);
+
+    // 场景 2：文件与目录同名碰撞（本地文件 notes 与远端目录文件 notes/a.md）
+    const r2=new Remote();
+    await seed(r2,'notes/a.md','nested note');
+    const d2=device(r2,{'notes':'flat file'});
+    await assert.rejects(d2.sync(),/Path collision detected.*notes.*notes\/a\.md/);
+    const renameEngine2=()=>new SyncEngine(
+        d2.app,r2,d2.state,{addLog:async()=>{},flush:async()=>{}},root,d2.tracker,undefined,50,'preserve-local','rename'
+    );
+    await renameEngine2().runSync(true);
+    assert.equal(d2.read('notes/a.md'),'nested note');
+    const renamedFlat=[...d2.contents.keys()].find(p=>p.startsWith('notes (Collision '));
+    assert.ok(renamedFlat);
+    assert.equal(d2.read(renamedFlat),'flat file');
+    await stable(d2,r2);
+});
+
+test('quick sync reuses snapshot hash when mtime and size match while full sync still verifies actual bytes',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'alpha','b.md':'beta','c.md':'gamma'});
+    await d.sync();
+    const readPaths=[];
+    const origRead=d.app.vault.readBinary;
+    d.app.vault.readBinary=async file=>{readPaths.push(file.path);return origRead(file);};
+
+    // 无改动时的快速同步应对全部未变文件实现零 readBinary
+    await d.engine().runSync(false);
+    assert.deepEqual(readPaths,[]);
+
+    // 仅修改 b.md 时，快速同步只读取 b.md，不读取 a.md / c.md
+    d.put('b.md','beta-updated');
+    await d.engine().runSync(false);
+    assert.ok(readPaths.every(p=>p==='b.md'));
+    assert.ok(readPaths.length>=1);
+    assert.equal(text(r.files.get(root+'/b.md')),'beta-updated');
+
+    // 全量同步仍全盘读取所有文件以核验磁盘真实字节
+    readPaths.length=0;
+    await d.engine().runSync(true);
+    assert.deepEqual([...new Set(readPaths)].sort(),['a.md','b.md','c.md']);
+});
+
+test('acquireLock retries once across TOCTOU lock release and cleans up empty lock dir on owner upload failure',async()=>{
+    // 场景 1：TOCTOU —— 第一次 createFolder 撞上刚释放的锁，hasRemoteFile 为 false，第二次重试成功拿到锁
+    const r=new Remote();
+    let createCalls=0;
+    const origCreate=r.createFolder.bind(r);
+    r.createFolder=async(path,action)=>{
+        createCalls++;
+        if(createCalls===1) throw Error('exists');
+        return origCreate(path,action);
+    };
+    const m=new ManifestManager(r,root);
+    assert.equal(await m.acquireLock('devA'),true);
+    assert.equal(createCalls,2);
+    await m.releaseLock('devA');
+    assert.equal(r.folders.has(root+'/.sync_lock'),false);
+
+    // 场景 2：建出空 .sync_lock 后上传 owner.json 失败，自动清理空锁目录不留死锁
+    const r2=new Remote();
+    r2.fail=(op,path)=>{if(op==='upload'&&path===root+'/.sync_lock/owner.json')throw Error('upload owner failed');};
+    const m2=new ManifestManager(r2,root);
+    await assert.rejects(m2.acquireLock('devB'),/upload owner failed/);
+    assert.equal(r2.folders.has(root+'/.sync_lock'),false);
+});
+
+test('bulk deletion protection prevents identical-content bypass while allowing normal small-vault deletions',async()=>{
+    // 场景 1：11 个相同内容的模板文件，删除其中 10 个仅留 1 个既有文件，必须触发批量删除保护
+    const r=new Remote();
+    const templates=Object.fromEntries(Array.from({length:11},(_,i)=>[`tpl-${i}.md`,'same template']));
+    const d=device(r,templates);
+    await d.sync();
+    for(let i=1;i<11;i++) d.remove(`tpl-${i}.md`);
+    await assert.rejects(d.sync(),/Bulk deletion/);
+    assert.ok(r.files.has(root+'/tpl-1.md'));
+
+    // 场景 2：8 篇笔记的小库正常删除 2 篇（非清库、未达 5 篇）不应被误拦截
+    const r2=new Remote();
+    const smallVault=Object.fromEntries(Array.from({length:8},(_,i)=>[`n-${i}.md`,`content ${i}`]));
+    const d2=device(r2,smallVault);
+    await d2.sync();
+    d2.remove('n-0.md');
+    d2.remove('n-1.md');
+    await d2.sync();
+    assert.equal(r2.manifest().files['n-0.md'].deleted,true);
+    assert.equal(r2.manifest().files['n-1.md'].deleted,true);
+});
+
+test('active user cancellation does not pollute persistent Error sync logs',async()=>{
+    const r=new Remote();const d=device(r,{'a.md':'A'});
+    const ctrl=new AbortController();
+    ctrl.abort();
+    await assert.rejects(d.engine(ctrl.signal).runSync(false),/Sync stopped/);
+    assert.equal(d.logs.filter(l=>l.action==='Error').length,0);
+});

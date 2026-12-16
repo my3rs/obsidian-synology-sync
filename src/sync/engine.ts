@@ -10,7 +10,18 @@ import { DeletionTracker } from './deletions';
 import { RemoteTransaction } from './transaction';
 import { PlanExecutor } from './executor';
 import { scanRemote } from './remote-scan';
-import { DEFAULT_MAX_FILE_SIZE_MB, normalizeMaxFileSizeMB, validPath } from './validation';
+import {
+    DEFAULT_EXTERNAL_DELETE_POLICY,
+    DEFAULT_MAX_FILE_SIZE_MB,
+    DEFAULT_PATH_COLLISION_POLICY,
+    ExternalDeletePolicy,
+    normalizeExternalDeletePolicy,
+    normalizeMaxFileSizeMB,
+    normalizePathCollisionPolicy,
+    PathCollisionPolicy,
+    validPath
+} from './validation';
+import { resolvePathCollisions } from './collisions';
 import { normalizeSyncFolder } from '../api/paths';
 import { withRemoteDiagnostics } from './remote-diagnostics';
 import { deleteRemoteAndWait, hasRemoteFile } from './remote-access';
@@ -24,14 +35,21 @@ export class SyncEngine {
     private executor: PlanExecutor;
     private isSyncing = false;
 
+    private externalDeletePolicy: ExternalDeletePolicy;
+    private pathCollisionPolicy: PathCollisionPolicy;
+
     constructor(private app: App, private client: SynologyClient, private state: SyncState,
         private logger: SyncLogger, private remoteFolder: string, private deletions = new DeletionTracker(),
-        private signal?: AbortSignal, private maxFileSizeMB = DEFAULT_MAX_FILE_SIZE_MB) {
+        private signal?: AbortSignal, private maxFileSizeMB = DEFAULT_MAX_FILE_SIZE_MB,
+        externalDeletePolicy: ExternalDeletePolicy = DEFAULT_EXTERNAL_DELETE_POLICY,
+        pathCollisionPolicy: PathCollisionPolicy = DEFAULT_PATH_COLLISION_POLICY) {
         this.client = withRemoteDiagnostics(client);
         this.remoteFolder = normalizeSyncFolder(remoteFolder);
-        this.manager = new ManifestManager(this.client, this.remoteFolder);
+        this.externalDeletePolicy = normalizeExternalDeletePolicy(externalDeletePolicy);
+        this.pathCollisionPolicy = normalizePathCollisionPolicy(pathCollisionPolicy);
+        this.manager = new ManifestManager(this.client, this.remoteFolder, signal);
         this.transaction = new RemoteTransaction(this.client, this.manager, this.remoteFolder, signal);
-        this.executor = new PlanExecutor(app, this.client, state, logger, this.manager, this.transaction, this.remoteFolder, signal);
+        this.executor = new PlanExecutor(app, this.client, state, logger, this.manager, this.transaction, this.remoteFolder, signal, maxFileSizeMB);
     }
 
     async runSync(fullScan = false, showNotice = false): Promise<boolean> {
@@ -63,7 +81,14 @@ export class SyncEngine {
     }
 
     private excluded(path: string): boolean {
-        return path === this.app.vault.configDir || path.startsWith(this.app.vault.configDir + '/');
+        // 统一排除 Obsidian 配置目录及任意隐藏点文件/隐藏目录
+        return path === this.app.vault.configDir
+            || path.startsWith(this.app.vault.configDir + '/')
+            || path.split('/').some(part => part.startsWith('.'));
+    }
+
+    private isCancelledError(error: unknown): boolean {
+        return Boolean(this.signal?.aborted) && error instanceof Error && error.message === t('safety.cancelled');
     }
 
     private async run(mode: Mode, onlyPath?: string, fullScan = false, discardUnrecoverablePending = false): Promise<boolean> {
@@ -85,10 +110,14 @@ export class SyncEngine {
             const manifest = await this.manager.downloadManifest();
             const beforeScan = JSON.stringify(manifest);
             // Verify remote contents rather than trusting an out-of-date manifest or mtime.
-            if (fullScan || Object.keys(manifest.files).length === 0) await scanRemote(this.client, this.remoteFolder, manifest, deviceId, path => this.excluded(path), this.signal);
+            let missingRemotePaths = new Set<string>();
+            if (fullScan || Object.keys(manifest.files).length === 0) {
+                missingRemotePaths = await scanRemote(this.client, this.remoteFolder, manifest, deviceId, path => this.excluded(path), this.signal, this.maxFileSizeMB);
+            }
             assertActive(this.signal);
             if (mode === 'rebuild') this.state.clear();
-            const local = await this.detectLocalChanges();
+            const useSnapshotCache = !fullScan && mode === 'sync';
+            const local = await this.detectLocalChanges(useSnapshotCache);
             const snapshots = new Map<string, LocalFileEntry>();
             for (const path of this.state.getAllPaths()) {
                 if (this.excluded(path)) continue;
@@ -100,6 +129,16 @@ export class SyncEngine {
             }
             const remote = new Map(Object.entries(manifest.files).filter(([path]) => !this.excluded(path)));
             const plan = computeSyncPlan(local, snapshots, remote, this.deletions.pending);
+            // 当处于保留本地策略（或安全重建模式）时，远端协议外删除的文件若本地仍存在则保留并重新上传，不删除本地笔记
+            if (missingRemotePaths.size > 0 && (mode === 'rebuild' || (mode === 'sync' && this.externalDeletePolicy === 'preserve-local'))) {
+                for (const path of missingRemotePaths) {
+                    if (!local.has(path)) continue;
+                    plan.deletionsLocal.delete(path);
+                    plan.conflicts.delete(path);
+                    plan.snapshotClears.delete(path);
+                    plan.uploads.add(path);
+                }
+            }
             // Force means overwrite matching files, never mirror-delete absent files.
             if (mode === 'upload' || mode === 'download') {
                 for (const value of [plan.uploads, plan.downloads, plan.deletionsLocal, plan.deletionsRemote, plan.conflicts, plan.snapshotClears, plan.snapshotUpdates]) value.clear();
@@ -114,22 +153,39 @@ export class SyncEngine {
                     } else if (mode === 'download' && manifest.files[path] && !manifest.files[path].deleted) plan.downloads.add(path);
                 }
             }
-            // A rename retains the exact bytes at a new path. Uploads complete before
-            // deletions, and the executor verifies each retained copy before removing its source.
-            const uploadsByHash = new Map<string, string>();
+            // 校验并按用户策略处理双存活大小写碰撞与文件/目录同名碰撞
+            await resolvePathCollisions({
+                app: this.app,
+                client: this.client,
+                remoteFolder: this.remoteFolder,
+                plan,
+                local,
+                snapshots,
+                manifest,
+                policy: this.pathCollisionPolicy,
+                maxFileSizeMB: this.maxFileSizeMB,
+                onlyPath,
+                signal: this.signal
+            });
+            // 仅将本轮新上传或新出现路径按 1 对 1 配额匹配为重命名保留副本，防止删除多份同内容文件时被单一既有文件绕过保护
+            const availableCopiesByHash = new Map<string, string[]>();
             for (const [path, file] of local) {
-                const remoteCopy = manifest.files[path];
-                if (plan.uploads.has(path) || (remoteCopy && !remoteCopy.deleted && remoteCopy.hash === file.hash)) {
-                    uploadsByHash.set(file.hash, path);
-                }
+                if (!plan.uploads.has(path) && snapshots.has(path)) continue;
+                const bucket = availableCopiesByHash.get(file.hash) ?? [];
+                bucket.push(path);
+                availableCopiesByHash.set(file.hash, bucket);
             }
             const retainedCopies = new Map<string, string>();
             for (const path of plan.deletionsRemote) {
-                const copy = uploadsByHash.get(manifest.files[path]!.hash);
+                const bucket = availableCopiesByHash.get(manifest.files[path]!.hash);
+                const copy = bucket?.shift();
                 if (copy) retainedCopies.set(path, copy);
             }
             const destructiveCount = plan.deletionsRemote.size - retainedCopies.size;
-            if (destructiveCount >= 10 || (destructiveCount > 1 && destructiveCount / Math.max(snapshots.size, 1) >= 0.2)) {
+            const isFullWipe = snapshots.size > 1 && destructiveCount >= snapshots.size;
+            const exceedsSmallVaultCap = snapshots.size < 10 && destructiveCount >= 5;
+            const exceedsRatioCap = snapshots.size >= 10 && destructiveCount / snapshots.size >= 0.2;
+            if (destructiveCount >= 10 || isFullWipe || exceedsSmallVaultCap || exceedsRatioCap) {
                 throw new Error(t('safety.massDelete'));
             }
             const changed = await this.executor.execute(plan, manifest, deviceId, local, mode === 'download', retainedCopies);
@@ -156,7 +212,8 @@ export class SyncEngine {
         } catch (error) {
             failed = true;
             failure = error;
-            if (!(error instanceof SyncLockedError)) await this.recordError(error);
+            // 正常锁竞争与用户主动取消（切换设置/卸载插件）不记入持久化错误日志
+            if (!(error instanceof SyncLockedError) && !this.isCancelledError(error)) await this.recordError(error);
         } finally {
             try {
                 if (locked) await this.manager.releaseLock(deviceId);
@@ -179,18 +236,24 @@ export class SyncEngine {
         }
     }
 
-    private async detectLocalChanges(): Promise<Map<string, LocalFileInfo>> {
+    private async detectLocalChanges(useSnapshotCache = false): Promise<Map<string, LocalFileInfo>> {
         const files = new Map<string, LocalFileInfo>();
         const maxSizeMB = normalizeMaxFileSizeMB(this.maxFileSizeMB);
         const maxSizeBytes = maxSizeMB * 1024 * 1024;
         for (const file of this.app.vault.getFiles()) {
             assertActive(this.signal);
-            if (file.path.startsWith(this.app.vault.configDir + '/') || file.path.split('/').some(part => part.startsWith('.'))) continue;
+            if (this.excluded(file.path)) continue;
             if (!validPath(file.path)) throw new Error(t('safety.invalidManifest'));
             if (file.stat.size > maxSizeBytes) throw new Error(t('safety.largeFile', { path: file.path, limit: String(maxSizeMB) }));
+            // 快速同步时命中 mtime + size 与快照完全一致的未改文件，直接复用快照 SHA-256，避免 30s 轮询全盘读文件
+            const cached = useSnapshotCache ? this.state.getFileState(file.path) : undefined;
+            if (cached && cached.localSize !== undefined && cached.localMtime === file.stat.mtime && cached.localSize === file.stat.size) {
+                files.set(file.path, { hash: cached.localHash, mtime: file.stat.mtime, size: file.stat.size });
+                continue;
+            }
             const buffer = await this.app.vault.readBinary(file);
             assertActive(this.signal);
-            files.set(file.path, { hash: await calculateSHA256(buffer), mtime: file.stat.mtime });
+            files.set(file.path, { hash: await calculateSHA256(buffer), mtime: file.stat.mtime, size: file.stat.size });
         }
         return files;
     }

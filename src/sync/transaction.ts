@@ -151,6 +151,34 @@ export class RemoteTransaction {
         await deleteRemoteAndWait(this.client, dataPath, this.signal);
     }
 
+    private async applyStagedCommit(
+        path: string,
+        manifest: SyncManifest,
+        deviceId: string,
+        buffer?: ArrayBuffer,
+        previous?: ManifestEntry
+    ): Promise<void> {
+        const entry = manifest.files[path];
+        if (!entry) throw new Error(t('safety.invalidManifest'));
+        assertActive(this.signal);
+        await this.manager.assertLock();
+        if (entry.deleted) {
+            // 远端尚存文件时执行异步删除并确认消失；若远端已不存在则直接提交墓碑
+            if ((previous && !previous.deleted) || await hasRemoteFile(this.client, this.path(path))) {
+                assertActive(this.signal);
+                await deleteRemoteAndWait(this.client, this.path(path), this.signal);
+            }
+        } else {
+            if (!buffer) throw new Error(t('safety.invalidManifest'));
+            assertActive(this.signal);
+            await this.client.uploadFile(this.path(path), buffer);
+        }
+        assertActive(this.signal);
+        await this.manager.uploadManifest(manifest, deviceId);
+        // 先确认删除 .sync_pending.json（提交边界），再清理 .sync_pending_data
+        await this.discardPendingJournal();
+    }
+
     async commit(path: string, manifest: SyncManifest, deviceId: string, buffer?: ArrayBuffer, previous?: ManifestEntry): Promise<void> {
         validateManifest(manifest);
         assertActive(this.signal);
@@ -164,6 +192,7 @@ export class RemoteTransaction {
         await this.client.uploadFile(this.path('.sync_pending.json'), new TextEncoder().encode(JSON.stringify({
             schemaVersion: 2, path, manifest, previousHash: !previous || previous.deleted ? null : previous.hash
         })).buffer);
-        await this.recover(deviceId);
+        // 持锁热路径直接复用内存中的已校验 buffer 完成提交，避免回拉 .sync_pending_data 与重复下载旧目标文件
+        await this.applyStagedCommit(path, manifest, deviceId, buffer, previous);
     }
 }

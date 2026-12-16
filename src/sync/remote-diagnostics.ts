@@ -24,20 +24,42 @@ async function run<T>(operation: Operation, path: string, task: () => Promise<T>
 
 /** Sync-specific folder safety and context, using the existing API request implementations. */
 export function withRemoteDiagnostics(client: SynologyClient): SynologyClient {
+    // 单轮同步内缓存已确认存在的远端目录，避免每次上传都逐层重复探测全部祖先目录
+    const ensuredFolders = new Set<string>();
+    const invalidateFolderCache = (path: string) => {
+        const prefix = path + '/';
+        for (const cached of [...ensuredFolders]) {
+            if (cached === path || cached.startsWith(prefix)) ensuredFolders.delete(cached);
+        }
+    };
+
     return new Proxy(client, {
         get(target, property, receiver): unknown {
             switch (property) {
                 case 'createFolder': return (path: string, action: 'overwrite' | 'stop' = 'overwrite') =>
                     run(action === 'stop' ? 'createLock' : 'createFolder', path, () => target.createFolder(path, action));
-                case 'ensureRemoteFolder': return (path: string) => run('prepareFolder', path, () => ensureSyncFolder(target, path));
+                case 'ensureRemoteFolder': return (path: string) =>
+                    run('prepareFolder', path, () => ensureSyncFolder(target, path, ensuredFolders));
                 case 'uploadFile': return (path: string, buffer: ArrayBuffer) => run('upload', path, async () => {
-                    await ensureSyncFolder(target, path.slice(0, path.lastIndexOf('/')));
-                    // Parents are ready. Suppress the legacy code-1000 fallback which recreates
-                    // all ancestors with overwrite, including the root holding our lock.
-                    return target.uploadFile(path, buffer, true);
+                    const parent = path.slice(0, path.lastIndexOf('/'));
+                    const wasCached = ensuredFolders.has(parent);
+                    if (!wasCached) await ensureSyncFolder(target, parent, ensuredFolders);
+                    try {
+                        // 禁用遗留的 code-1000 覆盖重建父目录回退，防止误覆写含同步锁的目录
+                        return await target.uploadFile(path, buffer, true);
+                    } catch (error) {
+                        // 仅当父目录命中了本轮缓存时才失效重探测并重试一次，避免中途外部删目录引发失败
+                        if (!wasCached) throw error;
+                        invalidateFolderCache(parent);
+                        await ensureSyncFolder(target, parent, ensuredFolders);
+                        return target.uploadFile(path, buffer, true);
+                    }
                 });
                 case 'downloadFile': return (path: string) => run('download', path, () => target.downloadFile(path));
-                case 'deleteFile': return (path: string) => run('delete', path, () => target.deleteFile(path));
+                case 'deleteFile': return (path: string) => run('delete', path, async () => {
+                    invalidateFolderCache(path);
+                    return target.deleteFile(path);
+                });
                 case 'listFiles': return (path: string) => run('list', path, () => target.listFiles(path));
                 default: return Reflect.get(target, property, receiver) as unknown;
             }

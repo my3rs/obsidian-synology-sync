@@ -158,3 +158,29 @@ test('exclusive create conflict reports a held lock without retrying or mutating
     await assert.rejects(manager.acquireLock('device'), SyncLockedError);
     assert.equal(creates, 1);
 });
+
+test('SyncState recovered from .bak writes primary first to keep backup intact on write failure', async () => {
+    const app = stateApp(), state = new SyncState(app, 'plugin', 'NAS');
+    state.updateFileState(path, snapshot);
+    await state.save();
+    // 损坏主文件，仅 .bak 完好
+    app.files.set('plugin/sync_data.json', '{corrupt');
+    const recovered = new SyncState(app, 'plugin', 'NAS');
+    await recovered.load();
+    assert.deepEqual(recovered.getFileState(path), snapshot);
+
+    // 模拟下一次 save() 第一次写盘中断：必须先尝试写主文件而非先覆盖唯一完好的 .bak
+    const writeOrder = [];
+    const origWrite = app.vault.adapter.write;
+    app.vault.adapter.write = async (p, v) => {
+        writeOrder.push(p);
+        if (writeOrder.length === 1) throw new Error('disk full');
+        return origWrite(p, v);
+    };
+    await assert.rejects(recovered.save(), /disk full/);
+    assert.deepEqual(writeOrder, ['plugin/sync_data.json']);
+    // 确认 .bak 仍完好无损可再次恢复
+    const recoveredAgain = new SyncState(app, 'plugin', 'NAS');
+    await recoveredAgain.load();
+    assert.deepEqual(recoveredAgain.getFileState(path), snapshot);
+});

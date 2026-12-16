@@ -1,9 +1,11 @@
 import { SynologyClient } from '../api/client';
+import { isAuthError } from '../api/response';
 import { isHash, record, validPath } from './validation';
 import { t } from '../locales';
-import { deleteRemoteAndWait, hasRemoteFile, readRemoteRecord } from './remote-access';
+import { deleteRemoteAndWait, hasRemoteFile, listRemoteFiles, readRemoteRecord } from './remote-access';
 import { SyncOperationError } from './remote-diagnostics';
 import { diagnoseLockRead } from './lock-diagnostics';
+import { assertActive } from './cancellation';
 
 export interface ManifestEntry {
     rev: number;
@@ -39,32 +41,62 @@ export function validateManifest(value: unknown): asserts value is SyncManifest 
 export class ManifestManager {
     private token = '';
 
-    constructor(private client: SynologyClient, private remoteFolder: string) {}
+    constructor(private client: SynologyClient, private remoteFolder: string, private signal?: AbortSignal) {}
 
     private path(name: string) { return `${this.remoteFolder}/${name}`; }
 
-    async acquireLock(_deviceId: string): Promise<boolean> {
-        await this.client.ensureRemoteFolder(this.remoteFolder);
-        // Documented create conflict_action=stop; no retry after an ambiguous create result.
-        let created: { success?: boolean } | null;
-        try {
-            created = await this.client.createFolder(this.path('.sync_lock'), 'stop') as { success?: boolean } | null;
-        } catch (error) {
-            // Another device may already hold the exclusive directory.
-            // Listing establishes a held lock without guessing Drive error codes.
-            let held = false;
-            try { held = await hasRemoteFile(this.client, this.path('.sync_lock')); } catch { /* Preserve the create error. */ }
-            if (held) throw new SyncLockedError();
-            throw error;
+    private async createExclusiveLockDir(): Promise<{ success?: boolean } | null> {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            assertActive(this.signal);
+            try {
+                return await this.client.createFolder(this.path('.sync_lock'), 'stop') as { success?: boolean } | null;
+            } catch (error) {
+                if (isAuthError(error)) throw error;
+                // 竞争设备可能正持有锁，或恰好在 createFolder 冲突后、hasRemoteFile 前刚释放锁（TOCTOU）
+                let held: boolean | null = null;
+                try { held = await hasRemoteFile(this.client, this.path('.sync_lock')); } catch { /* 保留原始建目录错误 */ }
+                if (held === true) throw new SyncLockedError();
+                if (held === false && attempt === 0) continue;
+                throw error;
+            }
         }
-        if (created?.success !== true) throw new Error(t('safety.invalidResponse'));
-        this.token = crypto.randomUUID();
+        throw new Error(t('safety.locked'));
+    }
+
+    /** 仅当确认锁目录为空或 owner.json 严格属于本机本次生成的 token 时才清理，绝不误删其他写入者的锁。 */
+    private async cleanupUnownedLock(candidateToken: string): Promise<void> {
         try {
+            const lockDir = this.path('.sync_lock');
+            const items = await listRemoteFiles(this.client, lockDir);
+            if (items.length === 0) {
+                await deleteRemoteAndWait(this.client, lockDir);
+                return;
+            }
+            if (items.length === 1 && items[0]?.name === 'owner.json') {
+                const ownerBytes = await readRemoteRecord(this.client, this.path('.sync_lock/owner.json'));
+                if (ownerBytes !== null && new TextDecoder().decode(ownerBytes) === candidateToken) {
+                    await deleteRemoteAndWait(this.client, lockDir);
+                }
+            }
+        } catch {
+            // 清理失败时保留原始获取锁异常，不确定归属时宁可保留锁目录
+        }
+    }
+
+    async acquireLock(_deviceId: string): Promise<boolean> {
+        assertActive(this.signal);
+        await this.client.ensureRemoteFolder(this.remoteFolder);
+        const created = await this.createExclusiveLockDir();
+        if (created?.success !== true) throw new Error(t('safety.invalidResponse'));
+        const candidateToken = crypto.randomUUID();
+        this.token = candidateToken;
+        try {
+            assertActive(this.signal);
             await this.client.uploadFile(this.path('.sync_lock/owner.json'), new TextEncoder().encode(this.token).buffer);
             await this.assertLock();
         } catch (error) {
-            // Keep the directory on uncertain acquisition. Never delete another writer's lock.
             this.token = '';
+            await this.cleanupUnownedLock(candidateToken);
             throw error;
         }
         return true;
@@ -74,6 +106,23 @@ export class ManifestManager {
         if (!this.token) throw new Error(t('safety.locked'));
         const owner = new TextDecoder().decode(await this.readLockOwner());
         if (owner !== this.token) throw new Error(t('safety.locked'));
+    }
+
+    private async sleepLockRetry(ms: number): Promise<void> {
+        assertActive(this.signal);
+        await new Promise<void>((resolve, reject) => {
+            const clear = window.clearTimeout ?? clearTimeout;
+            const onAbort = () => {
+                clear(timer);
+                try { assertActive(this.signal); } catch (err) { reject(err instanceof Error ? err : new Error(String(err))); }
+            };
+            const timer = window.setTimeout(() => {
+                this.signal?.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            this.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+        assertActive(this.signal);
     }
 
     private async readLockOwner(): Promise<ArrayBuffer> {
@@ -87,7 +136,7 @@ export class ManifestManager {
                 const bare400 = original instanceof Error && /^HTTP\s*:?\s*400(?:\s*:\s*HTTP\s*:?\s*400)?\s*$/i.test(original.message);
                 if (!bare400) throw error;
                 if (attempt >= 2) throw await diagnoseLockRead(this.client, this.path('.sync_lock/owner.json'), error);
-                await new Promise<void>(resolve => window.setTimeout(resolve, 500 * (attempt + 1)));
+                await this.sleepLockRetry(500 * (attempt + 1));
             }
         }
     }

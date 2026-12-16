@@ -47,7 +47,7 @@ export class LocalFS {
 			// 需要确保父目录存在
 			const parentPath = path.substring(0, path.lastIndexOf('/'));
 			if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
-				await this.ensureFolder(parentPath);
+				await this.ensureFolder(parentPath, path);
 			}
 			assertActive(this.signal);
 			await this.app.vault.createBinary(path, data);
@@ -89,7 +89,7 @@ export class LocalFS {
             if (file || expected !== null) throw new Error(t('safety.localChanged', { path }));
             // createBinary rejects an existing path rather than overwriting it.
             const parent = path.substring(0, path.lastIndexOf('/'));
-            if (parent) await this.ensureFolder(parent);
+            if (parent) await this.ensureFolder(parent, path);
             assertActive(this.signal);
             await this.app.vault.createBinary(path, data);
         }
@@ -125,9 +125,9 @@ export class LocalFS {
 	}
 
 	/**
-	 * 递归创建目录
+	 * 递归创建目录（若同名路径已被普通文件占用则明确抛出路径冲突错误）
 	 */
-	private async ensureFolder(path: string): Promise<void> {
+	private async ensureFolder(path: string, targetFilePath = path): Promise<void> {
 		const folders = path.split('/');
 		let currentPath = '';
 
@@ -139,6 +139,8 @@ export class LocalFS {
 				const folderPath = currentPath;
 				// 将同步自建的父目录纳入 syncWrites，避免触发 vault create 事件引发冗余同步
 				await this.mutate(folderPath, () => this.app.vault.createFolder(folderPath));
+			} else if (abstractFile instanceof TFile) {
+				throw new Error(t('safety.pathCollision', { first: currentPath, second: targetFilePath }));
 			}
 		}
 	}
